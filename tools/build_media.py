@@ -13,6 +13,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # for organize_media
@@ -26,7 +27,7 @@ VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv"}
 PHOTO_WIDTHS = [480, 800, 1200, 1600, 2400, 3200]
 
 # Short-side ladder (works for landscape and portrait). kbps = max bitrate cap.
-VIDEO_LADDER = [(2160, 20000), (1440, 12000), (1080, 7000), (720, 4000), (480, 1800)]
+VIDEO_LADDER = [(2160, 14000), (1080, 7000), (720, 4000), (480, 1800)]
 
 
 def run(cmd):
@@ -39,10 +40,10 @@ def slug(path):
 
 def avg_color(path):
     """Average colour as #rrggbb (shown in the tile while the real image loads)."""
-    tmp = OUT / ".avg.png"
-    run(["vipsthumbnail", str(path), "--size", "1x1!", "-o", str(tmp)])
-    vals = subprocess.check_output(["vips", "getpoint", str(tmp), "0", "0"], text=True).split()
-    tmp.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory() as d:
+        tmp = Path(d) / "avg.png"
+        run(["vipsthumbnail", str(path), "--size", "1x1!", "-o", str(tmp)])
+        vals = subprocess.check_output(["vips", "getpoint", str(tmp), "0", "0"], text=True).split()
     r, g, b = (round(float(v)) for v in vals[:3])
     return f"#{r:02x}{g:02x}{b:02x}"
 
@@ -53,9 +54,9 @@ def image_size(path):
     return int(w), int(h)
 
 
-def build_photo(src):
-    name = slug(src)
-    out = OUT / "photos" / name
+def build_photo(src, name=None, out_root=None):
+    name = name or slug(src)
+    out = (out_root or OUT) / "photos" / name
     out.mkdir(parents=True, exist_ok=True)
     w, h = image_size(src)
     widths = [x for x in PHOTO_WIDTHS if x < w] + [w]
@@ -65,7 +66,7 @@ def build_photo(src):
             target = out / f"{tw}.{ext}"
             if not target.exists():
                 run(["vipsthumbnail", str(src), "--size", f"{tw}x", "-o", f"{target}[{opts},keep=icc]"])
-    rel = out.relative_to(ROOT).as_posix()
+    rel = f"media/photos/{name}"
     return {
         "id": f"p-{name}",
         "type": "photo",
@@ -95,17 +96,23 @@ def probe(src):
     return w, h, float(num) / float(den)
 
 
-def build_video(src):
-    name = slug(src)
+def ladder_for(width, height):
+    """(short_side, max_kbps) rungs: source size first (never upscaled), then smaller ladder rungs.
+    Top rung takes the cap of the nearest ladder entry at or above it; rungs >= 90% of source are skipped."""
+    short = min(width, height)
+    top_cap = min((kb for s, kb in VIDEO_LADDER if s >= short), default=VIDEO_LADDER[0][1])
+    return [(short, top_cap)] + [(s, kb) for s, kb in VIDEO_LADDER if s < short * 0.9]
+
+
+def build_video(src, name=None, out_root=None):
+    name = name or slug(src)
+    out_root = out_root or OUT
     w, h, fps = probe(src)  # first: rejects HDR/log sources before anything is written
-    out = OUT / "videos" / name
+    out = out_root / "videos" / name
     out.mkdir(parents=True, exist_ok=True)
-    short = min(w, h)
     portrait = h > w
     # Top rung = source resolution (no upscaling); its cap = the nearest ladder cap at or above it.
-    top_cap = min((kb for s, kb in VIDEO_LADDER if s >= short), default=VIDEO_LADDER[0][1])
-    # skip rungs within 10% of the source (near-duplicates of the top rung)
-    rungs = [(short, top_cap)] + [(s, kb) for s, kb in VIDEO_LADDER if s < short * 0.9]
+    rungs = ladder_for(w, h)
     gop = round(fps * 2)  # keyframe every 2 s -> clean 2 s segments for fast switching
 
     if not (out / "master.m3u8").exists():
@@ -122,7 +129,7 @@ def build_video(src):
                     f"-profile:v:{i}", "high", f"-pix_fmt:v:{i}", "yuv420p"]
         cmd += ["-an", "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-                "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod",
+                "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod",
                 "-hls_flags", "independent_segments", "-hls_segment_type", "mpegts",
                 "-hls_segment_filename", str(out / "%v" / "seg_%03d.ts"),
                 "-master_pl_name", "master.m3u8",
@@ -138,7 +145,7 @@ def build_video(src):
         if not p.exists():
             run(["vipsthumbnail", str(poster), "--size", f"{tw}x", "-o", f"{p}[Q=80]"])
 
-    rel = out.relative_to(ROOT).as_posix()
+    rel = f"media/videos/{name}"
     return {
         "id": f"v-{name}",
         "type": "video",

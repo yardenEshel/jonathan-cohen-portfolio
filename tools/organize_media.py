@@ -83,14 +83,21 @@ def capture_time(path, k):
     return dt.datetime.fromtimestamp(path.stat().st_mtime)
 
 
-def target_for(path, k, taken):
+def final_name(path, k, taken):
+    """Final file name (no folder) for an original: YYYY-MM-DD_HHMMSS_<kind>[-n].<ext>.
+    `taken` holds names already used in the destination."""
     ext = path.suffix.lower().replace(".jpeg", ".jpg")
     base = capture_time(path, k).strftime("%Y-%m-%d_%H%M%S") + f"_{k}"
-    folder = DATA / f"{k}s"
     name, n = f"{base}{ext}", 2
-    while (folder / name).exists() or (folder / name) in taken:
+    while name in taken:
         name, n = f"{base}-{n}{ext}", n + 1
-    return folder / name
+    return name
+
+
+def target_for(path, k, taken):
+    folder = DATA / f"{k}s"
+    existing = {p.name for p in folder.glob("*")} if folder.exists() else set()
+    return folder / final_name(path, k, existing | {t.name for t in taken if t.parent == folder})
 
 
 def candidates():
