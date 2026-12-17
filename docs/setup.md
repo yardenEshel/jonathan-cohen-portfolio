@@ -32,7 +32,12 @@ npx wrangler login                 # opens Cloudflare in your browser
    [{ "AllowedOrigins": ["https://jonathan-cohen-admin.<your-subdomain>.workers.dev"],
       "AllowedMethods": ["PUT"], "AllowedHeaders": ["content-type"], "MaxAgeSeconds": 3600 }]
    ```
-4. Go to **R2 → Manage API tokens → Create API token**. Choose permission **Object Read & Write**, limited to the `portfolio-media` bucket. Save the **Access Key ID**, the **Secret Access Key** and your **Account ID** in your note.
+4. In the bucket's **Settings → Object lifecycle rules**, add a rule:
+   - prefix `raw/`;
+   - delete objects 1 day after upload.
+
+   Uploaded originals are deleted after encoding anyway. This rule also removes leftovers from cancelled or interrupted uploads, so they can never quietly push storage past the free 10 GB.
+5. Go to **R2 → Manage API tokens → Create API token**. Choose permission **Object Read & Write**, limited to the `portfolio-media` bucket. Save the **Access Key ID**, the **Secret Access Key** and your **Account ID** in your note.
 
 ## 2. Cloudflare: database (D1) and secrets
 
@@ -110,9 +115,9 @@ This takes about 15–20 minutes on this Mac, because the videos are re-encoded.
 
 Upload one photo in the admin. Within a few minutes, the run in the repo's **Actions** tab should finish green and the card should turn **Live**.
 
-> **Not yet verified:** that Ubuntu 24.04's packages write AVIF. It wasn't checked locally because Docker wasn't running. If the run fails on `.avif`, tell Claude; the fix is a small change to the workflow's install step.
+> **Not yet verified:** that Ubuntu 24.04's packages write AVIF, and whether they can read DNG raw files. It wasn't checked locally because Docker wasn't running. If the run fails on `.avif`, tell Claude; the fix is a small change to the workflow's install step.
 
-If a card ever stays on **Processing**, open the Actions tab. **Run workflow** with an empty item id re-runs everything that is waiting.
+If a card stays on **Processing** for more than 30 minutes, it shows a **Retry** button for Jonathan. If retrying doesn't help, the GitHub token has probably expired. Make a new one (section 5) and `wrangler secret put GITHUB_TOKEN` again. You can also open the Actions tab and choose **Run workflow** with an empty item id to process everything that is waiting.
 
 ## Limits worth knowing
 

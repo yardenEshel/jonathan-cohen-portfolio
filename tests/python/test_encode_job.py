@@ -42,12 +42,12 @@ class FakeJobApi:
 
             def _handle(self):
                 body = self._body()
-                api.requests.append((self.command, self.path, body, self.headers.get("authorization")))
+                api.requests.append((self.command, self.path, body, self.headers.get("authorization"), self.headers.get("x-item-id")))
                 if self.headers.get("authorization") != f"Bearer {TOKEN}":
                     return self._send(401, {"error": "unauthorized"})
                 p = self.path
                 if self.command == "GET" and p == "/api/job/pending":
-                    return self._send(200, {"items": [{"id": i, "type": api.item_type, "raw_key": f"raw/{i}/" + r.name}
+                    return self._send(200, {"items": [{"id": i, "type": api.item_type, "raw_key": f"raw/{i}/" + (r.name if r else "gone.jpg")}
                                                       for i, r in api.raws.items()]})
                 if self.command == "POST" and p.startswith("/api/job/claim/"):
                     want, n, slug = json.loads(body)["slug"], 2, None
@@ -57,7 +57,10 @@ class FakeJobApi:
                     api.claimed.add(slug)
                     return self._send(200, {"slug": slug})
                 if self.command == "GET" and p.startswith("/api/job/raw/"):
-                    data = api.raws[p.rsplit("/", 1)[1]].read_bytes()
+                    raw = api.raws[p.rsplit("/", 1)[1]]
+                    if raw is None:  # already finished by another run: raw deleted
+                        return self._send(404, {"error": "not_found"})
+                    data = raw.read_bytes()
                     self.send_response(200)
                     self.send_header("content-length", str(len(data)))
                     self.end_headers()
@@ -124,6 +127,7 @@ class TestEncodeJob(unittest.TestCase):
             self.assertGreater(body["bytes"], 0)
             self.assertEqual(sum(len(r[2]) for r in puts), body["bytes"])
             self.assertTrue(all(r[3] == f"Bearer {TOKEN}" for r in api.requests))
+            self.assertTrue(all(r[4] == "x-1" for r in puts), "PUTs must name the item")
         finally:
             api.close()
 
@@ -140,6 +144,27 @@ class TestEncodeJob(unittest.TestCase):
             self.assertEqual((len(a), len(b)), (3, 3))
             slugs = sorted(json.loads(r[2])["slug"] for r in api.of("POST", "/api/job/complete/"))
             self.assertEqual(slugs, ["2025-04-03-142941-photo", "2025-04-03-142941-photo-2"])
+        finally:
+            api.close()
+
+    def test_raw_already_gone_is_skipped_not_failed(self):
+        api = FakeJobApi(None, "photo")
+        try:
+            res = run_tool(api, "--pending")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(api.of("POST", "/api/job/fail/"), [])
+        finally:
+            api.close()
+
+    def test_unreadable_file_gets_plain_reason(self):
+        bad = self.dir / "dji_fly_20250404_112242_0003_1_video.mov"
+        bad.write_text("this is not a video")
+        api = FakeJobApi(bad, "video")
+        try:
+            run_tool(api, "--pending")
+            err = json.loads(api.of("POST", "/api/job/fail/x-1")[0][2])["error"]
+            self.assertTrue(err.startswith("This file couldn't be read as a video"), err)
+            self.assertNotIn("Command", err)
         finally:
             api.close()
 

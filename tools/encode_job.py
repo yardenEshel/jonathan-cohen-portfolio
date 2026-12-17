@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -27,21 +28,43 @@ CONTENT_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/mp2t", 
                  ".avif": "image/avif", ".jpg": "image/jpeg"}
 
 
+class ApiError(RuntimeError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Superseded(Exception):
+    """The item was deleted or already finished by another run: nothing to report."""
+
+
+def plain_reason(e, k):
+    """What Jonathan sees in the admin when processing fails. Technical detail goes to the job log."""
+    if isinstance(e, ValueError) and "HDR/10-bit" in str(e):
+        return str(e)
+    if isinstance(e, subprocess.CalledProcessError):
+        fmt = "MP4 or MOV (normal colour)" if k == "video" else "JPG or HEIC"
+        return f"This file couldn't be read as a {k}. Try exporting it again as {fmt} and upload that."
+    return f"Processing failed: {str(e)[:300]}"
+
+
 class Api:
     def __init__(self, base, token):
         self.base = base.rstrip("/") + "/api/job/"
         self.token = token
 
-    def call(self, method, path, body=None, data=None, ctype="application/json", raw=False):
+    def call(self, method, path, body=None, data=None, ctype="application/json", raw=False, item=None):
         if body is not None:
             data = json.dumps(body).encode()
-        req = urllib.request.Request(self.base + urllib.parse.quote(path), data=data, method=method,
-                                     headers={"Authorization": f"Bearer {self.token}", "Content-Type": ctype})
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": ctype}
+        if item:
+            headers["X-Item-Id"] = item
+        req = urllib.request.Request(self.base + urllib.parse.quote(path), data=data, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=600) as res:
                 payload = res.read()
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"{method} {path}: HTTP {e.code} {e.read()[:200]!r}") from None
+            raise ApiError(e.code, f"{method} {path}: HTTP {e.code} {e.read()[:200]!r}") from None
         if raw:
             return payload
         return json.loads(payload) if payload else None
@@ -63,13 +86,18 @@ def publish(api, item_id, src, k, name, work):
         data = f.read_bytes()
         rel = f.relative_to(out_root).as_posix()
         api.call("PUT", f"media/{k}s/{rel.split('/', 1)[1]}", data=data,
-                 ctype=CONTENT_TYPES.get(f.suffix, "application/octet-stream"))
+                 ctype=CONTENT_TYPES.get(f.suffix, "application/octet-stream"), item=item_id)
         total += len(data)
-    api.call("POST", f"complete/{item_id}", {
+    try:
+        api.call("POST", f"complete/{item_id}", {
         "slug": name, "width": rec["width"], "height": rec["height"], "color": rec["color"],
         "paths": {k: rec[k]}, "bytes": total,
         "captured_at": capture_time(src, k).strftime("%Y-%m-%dT%H:%M:%S"),
-    })
+        })
+    except ApiError as e:
+        if e.status in (409, 410):
+            raise Superseded(item_id) from None
+        raise
     print(f"ok   {item_id} -> {name} ({total / 1e6:.1f} MB)")
 
 
@@ -79,15 +107,25 @@ def run_remote(api, item):
         with tempfile.TemporaryDirectory() as d:
             work = Path(d)
             src = work / Path(item["raw_key"]).name
-            api.download(f"raw/{item['id']}", src)
+            try:
+                api.download(f"raw/{item['id']}", src)
+            except urllib.error.HTTPError as e:
+                if e.code in (404, 410):
+                    raise Superseded(item["id"]) from None
+                raise
             wanted = slug(final_name(src, item["type"], set()))
             name = api.call("POST", f"claim/{item['id']}", {"slug": wanted})["slug"]  # unique before any upload
             publish(api, item["id"], src, item["type"], name, work)
         return True
+    except Superseded:
+        print(f"skip {item['id']}: deleted or already done by another run")
+        return True
     except Exception as e:  # noqa: BLE001 — every failure is reported to the admin
         print(f"FAIL {item['id']}: {e}", file=sys.stderr)
+        if isinstance(e, subprocess.CalledProcessError) and e.stderr:
+            print(f"     {str(e.stderr)[-1500:]}", file=sys.stderr)
         try:
-            api.call("POST", f"fail/{item['id']}", {"error": str(e)[:500]})
+            api.call("POST", f"fail/{item['id']}", {"error": plain_reason(e, item["type"])})
         except Exception as e2:  # noqa: BLE001
             print(f"     could not report failure: {e2}", file=sys.stderr)
         return False
@@ -107,7 +145,7 @@ def run_import(api, path):
         return True
     except Exception as e:  # noqa: BLE001
         print(f"FAIL {path}: {e}", file=sys.stderr)
-        api.call("POST", f"fail/{created['id']}", {"error": str(e)[:500]})
+        api.call("POST", f"fail/{created['id']}", {"error": plain_reason(e, k)})
         return False
 
 

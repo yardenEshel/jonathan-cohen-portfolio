@@ -1,5 +1,5 @@
 import { env, SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import worker from "../../workers/admin/index.js";
 import { insertItem } from "./helpers.js";
 
@@ -135,5 +135,58 @@ describe("admin API", () => {
     expect(url.pathname).toBe(`/portfolio-media/raw/${id}/a.jpg`);
     expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
     expect(url.searchParams.get("X-Amz-Expires")).toBe("3600");
+  });
+
+  it("order works with 150 items", async () => {
+    const { items } = await (await api("items")).json();
+    const ids = items.map((i) => i.id);
+    for (let i = 0; i < 150; i += 1) {
+      await insertItem({ id: `p-bulk-${i}`, slug: `bulk-${i}`, position: 1000 + i });
+      ids.push(`p-bulk-${i}`);
+    }
+    ids.reverse();
+    const res = await api("order", { method: "PUT", body: { ids } });
+    expect(res.status).toBe(200);
+    await res.arrayBuffer();
+    expect((await row("p-bulk-149")).position).toBe(0);
+  });
+
+  it("upload over 5 GB refused with a plain message", async () => {
+    const res = await api("uploads", { method: "POST", body: { filename: "long.mov", size: 5_400_000_000, contentType: "video/quicktime" } });
+    expect(res.status).toBe(413);
+    expect((await res.json()).message).toMatch(/too big/i);
+  });
+
+  it("dispatch network error still completes with dispatched:false", async () => {
+    await env.MEDIA.put("raw/p-dsp/a.jpg", "x");
+    await insertItem({ id: "p-dsp", slug: "pending-p-dsp", status: "uploading", raw_key: "raw/p-dsp/a.jpg", raw_bytes: 1 });
+    const spy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("network down"));
+    const res = await worker.fetch(new Request("https://admin/api/admin/uploads/p-dsp/complete", { method: "POST" }),
+      { ...env, GITHUB_TOKEN: "t", GITHUB_REPO: "o/r" });
+    spy.mockRestore();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, dispatched: false });
+    expect((await row("p-dsp")).status).toBe("processing");
+  });
+
+  it("dispatch not configured reports dispatched:null (local dev)", async () => {
+    await env.MEDIA.put("raw/p-dev/a.jpg", "x");
+    await insertItem({ id: "p-dev", slug: "pending-p-dev", status: "uploading", raw_key: "raw/p-dev/a.jpg", raw_bytes: 1 });
+    expect(await (await api("uploads/p-dev/complete", { method: "POST" })).json()).toEqual({ ok: true, dispatched: null });
+  });
+
+  it("retry re-dispatches a processing item; 409 for other states", async () => {
+    await insertItem({ id: "p-stuck", slug: "pending-p-stuck", status: "processing", raw_key: "raw/p-stuck/a.jpg", raw_bytes: 1 });
+    await insertItem({ id: "p-okay", slug: "okay" });
+    const calls = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => { calls.push([String(url), JSON.parse(init.body)]); return new Response(null, { status: 204 }); });
+    const e = { ...env, GITHUB_TOKEN: "t", GITHUB_REPO: "o/r" };
+    const ok = await worker.fetch(new Request("https://admin/api/admin/items/p-stuck/retry", { method: "POST" }), e);
+    const bad = await worker.fetch(new Request("https://admin/api/admin/items/p-okay/retry", { method: "POST" }), e);
+    spy.mockRestore();
+    expect(await ok.json()).toEqual({ ok: true, dispatched: true });
+    expect(calls).toEqual([["https://api.github.com/repos/o/r/dispatches", { event_type: "encode", client_payload: { item_id: "p-stuck" } }]]);
+    expect(bad.status).toBe(409);
+    await bad.arrayBuffer();
   });
 });

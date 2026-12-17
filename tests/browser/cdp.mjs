@@ -23,8 +23,10 @@ export async function launch({ width = 1440, height = 900 } = {}) {
   let id = 0;
   const pending = {};
   const errors = [];
+  const handlers = {};
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
+    if (d.method && handlers[d.method]) handlers[d.method](d.params);
     if (pending[d.id]) { pending[d.id](d); delete pending[d.id]; }
     if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description?.slice(0, 200));
     if (d.method === "Page.javascriptDialogOpening") errors.push("native dialog: " + d.params.message);
@@ -46,6 +48,13 @@ export async function launch({ width = 1440, height = 900 } = {}) {
       for (let t = 0; t < ms; t += step) { if (await ev(expr)) return true; await sleep(step); }
       throw new Error(`timed out waiting for: ${expr}`);
     },
+    on(method, fn) { handlers[method] = fn; },
+    // Make every request matching urlPattern fail at the network level (e.g. a dropped upload).
+    async failRequests(urlPattern) {
+      handlers["Fetch.requestPaused"] = (p) => send("Fetch.failRequest", { requestId: p.requestId, errorReason: "ConnectionReset" });
+      await send("Fetch.enable", { patterns: [{ urlPattern }] });
+    },
+    async stopFailing() { await send("Fetch.disable"); delete handlers["Fetch.requestPaused"]; },
     async setFiles(selector, files) {
       const { root } = (await send("DOM.getDocument")).result;
       const { nodeId } = (await send("DOM.querySelector", { nodeId: root.nodeId, selector })).result;

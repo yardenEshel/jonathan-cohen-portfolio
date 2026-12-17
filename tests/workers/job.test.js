@@ -33,14 +33,15 @@ describe("job API", () => {
   });
 
   it("PUT media writes object readable via GET /media", async () => {
-    const put = await job("media/videos/s1/master.m3u8", { method: "PUT", body: "#EXTM3U" });
+    await insertItem({ id: "v-s1", type: "video", slug: "s1", status: "processing" });
+    const put = await job("media/videos/s1/master.m3u8", { method: "PUT", body: "#EXTM3U", headers: { "X-Item-Id": "v-s1" } });
     expect(put.status).toBe(204);
     const res = await SELF.fetch("https://x/media/videos/s1/master.m3u8");
     expect(await res.text()).toBe("#EXTM3U");
   });
 
   it("complete marks ready, stores paths, deletes raw", async () => {
-    await insertItem({ id: "v-c1", type: "video", slug: "pending-v-c1", status: "processing", raw_key: "raw/v-c1.mov", raw_bytes: 500 });
+    await insertItem({ id: "v-c1", type: "video", slug: "2025-04-04-131334-video", status: "processing", raw_key: "raw/v-c1.mov", raw_bytes: 500 });
     await env.MEDIA.put("raw/v-c1.mov", "raw");
     const paths = { video: { hls: "media/videos/2025-04-04-131334-video/master.m3u8", poster: "p", posterSmall: "ps" } };
     const res = await job("complete/v-c1", { method: "POST", body: JSON.stringify({
@@ -97,5 +98,52 @@ describe("job API", () => {
     const res = await job("claim/p-nope", { method: "POST", body: JSON.stringify({ slug: "x" }) });
     expect(res.status).toBe(410);
     await res.arrayBuffer();
+  });
+
+  it("PUT media refused unless the item owns the folder and is processing", async () => {
+    await insertItem({ id: "v-own", type: "video", slug: "own-slug", status: "processing" });
+    await insertItem({ id: "v-done", type: "video", slug: "done-slug", status: "ready" });
+    const put = (key, id) => job(`media/videos/${key}`, { method: "PUT", body: "x", headers: id ? { "X-Item-Id": id } : {} });
+    for (const [key, id] of [["own-slug/a.ts", undefined], ["own-slug/a.ts", "v-gone"], ["done-slug/a.ts", "v-done"], ["done-slug/a.ts", "v-own"]]) {
+      const res = await put(key, id);
+      expect([409, 410]).toContain(res.status);
+      await res.arrayBuffer();
+    }
+    expect(await env.MEDIA.head("media/videos/own-slug/a.ts")).toBeNull();
+    expect(await env.MEDIA.head("media/videos/done-slug/a.ts")).toBeNull();
+  });
+
+  it("deleted item's late complete does not wipe a newer item that reused the slug", async () => {
+    await insertItem({ id: "v-new", type: "video", slug: "reused-slug", status: "ready" });
+    await env.MEDIA.put("media/videos/reused-slug/master.m3u8", "new item");
+    const res = await job("complete/v-old", { method: "POST", body: JSON.stringify({ slug: "reused-slug", width: 1, height: 1, color: "#000000", paths: {}, bytes: 1 }) });
+    expect(res.status).toBe(410);
+    await res.arrayBuffer();
+    expect(await env.MEDIA.head("media/videos/reused-slug/master.m3u8")).not.toBeNull();
+  });
+
+  it("fail on a ready item is 409 and it stays ready", async () => {
+    await insertItem({ id: "p-live", slug: "live" });
+    const res = await job("fail/p-live", { method: "POST", body: JSON.stringify({ error: "x" }) });
+    expect(res.status).toBe(409);
+    await res.arrayBuffer();
+    expect((await row("p-live")).status).toBe("ready");
+  });
+
+  it("complete on a ready item is 409", async () => {
+    await insertItem({ id: "p-live2", slug: "live2", width: 5 });
+    const res = await job("complete/p-live2", { method: "POST", body: JSON.stringify({ slug: "live2", width: 9, height: 9, color: "#000000", paths: {}, bytes: 1 }) });
+    expect(res.status).toBe(409);
+    await res.arrayBuffer();
+    expect((await row("p-live2")).width).toBe(5);
+  });
+
+  it("fail removes media the job already uploaded", async () => {
+    await insertItem({ id: "v-half", type: "video", slug: "half-slug", status: "processing", raw_key: "raw/v-half/a.mov", raw_bytes: 5 });
+    await env.MEDIA.put("media/videos/half-slug/480p/seg_000.ts", "partial");
+    const res = await job("fail/v-half", { method: "POST", body: JSON.stringify({ error: "x" }) });
+    expect(res.status).toBe(200);
+    await res.arrayBuffer();
+    expect(await env.MEDIA.head("media/videos/half-slug/480p/seg_000.ts")).toBeNull();
   });
 });

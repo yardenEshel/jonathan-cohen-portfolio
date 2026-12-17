@@ -37,11 +37,15 @@ export async function handleJob(request, env, path) {
     return new Response(obj.body, { headers: { "content-length": String(obj.size) } });
   }
 
+  // Only the item that claimed a folder, while it is processing, may write into it — so a late job
+  // for a deleted item can never write into (or later wipe) a folder a newer item now owns.
   if (m === "PUT" && path.startsWith("media/")) {
     const key = path;
-    if (key.includes("..") || !/^media\/(photos|videos)\/[a-z0-9-]+\/[A-Za-z0-9_.\/-]+$/.test(key)) {
-      return error(400, "bad_key");
-    }
+    const k = key.match(/^media\/(photos|videos)\/([a-z0-9-]+)\/[A-Za-z0-9_.\/-]+$/);
+    if (key.includes("..") || !k) return error(400, "bad_key");
+    const item = await row(env, request.headers.get("x-item-id") || "");
+    if (!item) return error(410, "item_deleted");
+    if (item.status !== "processing" || item.slug !== k[2] || `${item.type}s` !== k[1]) return error(409, "not_owner");
     await env.MEDIA.put(key, request.body);
     return new Response(null, { status: 204 });
   }
@@ -85,26 +89,31 @@ export async function handleJob(request, env, path) {
     if (!SLUG_RE.test(b.slug || "")) return error(400, "bad_request");
     const item = await row(env, id);
     if (!item) {
+      // The item was deleted mid-encode: remove what this job uploaded, unless the folder now belongs to someone else.
       const kind = id.startsWith("v-") ? "videos" : "photos";
-      await deletePrefix(env, `media/${kind}/${b.slug}/`);
+      const owner = await env.DB.prepare("SELECT 1 FROM items WHERE slug = ?").bind(b.slug).first();
+      if (!owner) await deletePrefix(env, `media/${kind}/${b.slug}/`);
       return error(410, "item_deleted");
     }
+    if (item.status !== "processing" || item.slug !== b.slug) return error(409, "not_processing");
     await env.DB.prepare(
-      `UPDATE items SET status='ready', error=NULL, slug=?, width=?, height=?, color=?, paths=?, bytes=?,
-       captured_at=COALESCE(?, captured_at), raw_key=NULL, raw_bytes=0 WHERE id=?`
-    ).bind(b.slug, b.width, b.height, b.color, JSON.stringify(b.paths), b.bytes, b.captured_at ?? null, id).run();
+      `UPDATE items SET status='ready', error=NULL, width=?, height=?, color=?, paths=?, bytes=?,
+       captured_at=COALESCE(?, captured_at), raw_key=NULL, raw_bytes=0 WHERE id=? AND status='processing'`
+    ).bind(b.width, b.height, b.color, JSON.stringify(b.paths), b.bytes, b.captured_at ?? null, id).run();
     await dropRaw(env, item);
     return json({ ok: true });
   }
 
   if (m === "POST" && path.startsWith("fail/")) {
     const id = path.slice(5);
-    const { error: msg = "encoding failed" } = await request.json();
+    const { error: msg = "Processing failed." } = await request.json();
     const item = await row(env, id);
     if (!item) return error(410, "item_deleted");
-    await env.DB.prepare("UPDATE items SET status='failed', error=?, raw_key=NULL, raw_bytes=0 WHERE id=?")
+    if (item.status !== "processing") return error(409, "not_processing");
+    await env.DB.prepare("UPDATE items SET status='failed', error=?, raw_key=NULL, raw_bytes=0, bytes=0 WHERE id=? AND status='processing'")
       .bind(String(msg).slice(0, 500), id).run();
     await dropRaw(env, item);
+    if (!item.slug.startsWith("pending-")) await deletePrefix(env, `media/${item.type}s/${item.slug}/`);
     return json({ ok: true });
   }
 

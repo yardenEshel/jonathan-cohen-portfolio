@@ -77,6 +77,18 @@ const failed = await run([
     const after = await page.ev(`[...document.querySelectorAll('[data-id]')].map(e => e.dataset.id)`);
     assert(after[0] === order[order.length - 1], `expected ${order[order.length - 1]} first, got ${after[0]}`);
   }],
+  ["a dropped upload leaves no stuck card", async () => {
+    await page.goto(ADMIN);
+    await page.waitFor(`!!document.querySelector('#storage .meter-text')`);
+    const before = await page.ev(`document.querySelectorAll('[data-id]').length`);
+    await page.failRequests("*/api/admin/raw/*");
+    await page.setFiles("#file-input", [jpg]);
+    await page.waitFor(`/Failed/.test(document.querySelector('#uploads')?.textContent || '')`, 15000);
+    await sleep(1500);
+    await page.stopFailing();
+    assert(await page.ev(`document.querySelectorAll('[data-id]').length`) === before, "ghost Uploading card left behind");
+    assert(await page.ev(`!document.querySelector('#upload-msg').hidden`), "no message shown");
+  }],
   ["delete removes item", async () => {
     if (shots) await page.screenshot(join(shots, "admin.jpg"));
     await page.ev(`${card(id)}.querySelector('.delete').click()`);

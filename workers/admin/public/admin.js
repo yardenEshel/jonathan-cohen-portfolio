@@ -36,6 +36,8 @@ function el(tag, attrs = {}, ...children) {
 }
 
 const fmtBytes = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(0, Math.round(b / 1e6))} MB`);
+const STUCK_MS = 30 * 60 * 1000;
+const ageMs = (it) => Date.now() - Date.parse(`${it.created_at.replace(" ", "T")}Z`);
 const itemName = (it) => it.title || (it.type === "video" ? "this video" : "this photo");
 
 // ---------- storage ----------
@@ -77,26 +79,35 @@ function putWithProgress(url, file, headers, onProgress) {
   });
 }
 
+const NOT_STARTED = "Uploaded, but processing couldn't start. Press Retry on the card in a few minutes; if it keeps happening, tell your developer.";
+
 async function uploadOne(file) {
   const bar = el("progress", { max: "1", value: "0" });
   const chip = el("span", { class: "status uploading", text: "Uploading" });
   const li = el("li", {}, el("span", { text: file.name }), bar, chip);
   $("#uploads").append(li);
+  let id = null;
+  let uploaded = false;
   try {
-    const { id, upload } = await call("uploads", {
+    const created = await call("uploads", {
       method: "POST", body: { filename: file.name, size: file.size, contentType: file.type },
     });
+    id = created.id;
     await refreshItems();
-    await putWithProgress(upload.url, file, upload.headers, (p) => (bar.value = p));
-    await call(`uploads/${id}/complete`, { method: "POST" });
+    await putWithProgress(created.upload.url, file, created.upload.headers, (p) => (bar.value = p));
+    uploaded = true;
+    const { dispatched } = await call(`uploads/${id}/complete`, { method: "POST" });
     bar.value = 1;
     chip.className = "status processing";
     chip.textContent = "Processing…";
+    if (dispatched === false) showUploadMsg(NOT_STARTED);
     setTimeout(() => li.remove(), 4000);
   } catch (e) {
     chip.className = "status failed";
     chip.textContent = "Failed";
     showUploadMsg(e.code === "storage_full" ? "Storage is full — delete something before uploading." : `${file.name}: ${e.message}`);
+    // Don't leave a half-made item holding storage: remove it (the file never fully arrived).
+    if (id && !uploaded) await call(`items/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
   }
   await Promise.all([refreshItems(), loadUsage()]);
 }
@@ -173,6 +184,8 @@ function card(it) {
       el("span", { class: `status ${cls}`, text: label }),
       el("label", { class: "toggle" }, visible, document.createTextNode("Show")),
       el("span", { class: "spacer" }),
+      it.status === "processing" && ageMs(it) > STUCK_MS
+        ? el("button", { class: "ghost retry", type: "button", text: "Retry", onclick: () => retry(it) }) : null,
       el("button", { class: "ghost delete", type: "button", text: "Delete", onclick: () => confirmDelete(it) })));
 
   const li = el("li", { class: "card", draggable: "true", "data-id": it.id }, thumb, body);
@@ -182,6 +195,16 @@ function card(it) {
   li.addEventListener("dragleave", () => li.classList.remove("drop-target"));
   li.addEventListener("drop", (e) => { e.preventDefault(); if (dragId && dragId !== it.id) moveBefore(dragId, it.id); });
   return li;
+}
+
+async function retry(it) {
+  try {
+    const { dispatched } = await call(`items/${encodeURIComponent(it.id)}/retry`, { method: "POST" });
+    showUploadMsg(dispatched === false ? NOT_STARTED : "");
+  } catch (e) {
+    showUploadMsg(e.message);
+  }
+  await refreshItems();
 }
 
 async function moveBefore(fromId, toId) {

@@ -12,6 +12,7 @@ const VIDEO_EXT = ["mov", "mp4", "m4v", "mkv"];
 const SITE_KEYS = ["about_text", "about_photo", "contact_email", "instagram", "facebook", "linkedin", "behance", "twitter"];
 const BUCKET = "portfolio-media";
 const MAX_TEXT = 120;
+const MAX_UPLOAD_BYTES = 5_000_000_000; // R2 single PUT limit is 5 GiB; stay safely under it
 
 const row = (env, id) => env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(id).first();
 const newId = (type) => `${type === "video" ? "v" : "p"}-u${Date.now().toString(36)}${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
@@ -32,6 +33,7 @@ async function createUpload(request, env) {
   const type = PHOTO_EXT.includes(ext) ? "photo" : VIDEO_EXT.includes(ext) ? "video" : null;
   if (!type || !filename.includes(".")) return error(415, "unsupported_type", "Only photos (JPG, HEIC, PNG, TIFF, DNG) and videos (MOV, MP4, M4V, MKV).");
   if (!Number.isSafeInteger(size) || size <= 0) return error(400, "bad_size");
+  if (size > MAX_UPLOAD_BYTES) return error(413, "too_big", "This file is too big (over 5 GB). Export a shorter or smaller version.");
   const { usedBytes, limitBytes } = await usage(env);
   if (usedBytes + size > limitBytes) return error(409, "storage_full", "Not enough free storage. Delete something first.");
 
@@ -58,17 +60,29 @@ async function localRawPut(request, env, id) {
   return new Response(null, { status: 204 });
 }
 
+// Starts the GitHub encode workflow. true = started, false = tried and failed, null = not configured (local dev).
 async function dispatch(env, id) {
-  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return false;
-  const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json",
-      "user-agent": "portfolio-admin", "content-type": "application/json",
-    },
-    body: JSON.stringify({ event_type: "encode", client_payload: { item_id: id } }),
-  });
-  return res.ok;
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return null;
+  try {
+    const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json",
+        "user-agent": "portfolio-admin", "content-type": "application/json",
+      },
+      body: JSON.stringify({ event_type: "encode", client_payload: { item_id: id } }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function retryItem(env, id) {
+  const item = await row(env, id);
+  if (!item) return error(404, "not_found");
+  if (item.status !== "processing") return error(409, "not_processing", "Only items that are processing can be retried.");
+  return json({ ok: true, dispatched: await dispatch(env, id) });
 }
 
 async function completeUpload(env, id) {
@@ -96,9 +110,10 @@ async function patchItem(request, env, id) {
 
 async function putOrder(request, env) {
   const { ids } = await request.json();
-  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) return error(400, "bad_order");
-  const { results } = await env.DB.prepare(`SELECT id FROM items WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
-  if (results.length !== ids.length) return error(400, "unknown_id");
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) return error(400, "bad_order", "Couldn't save the order. Reload the page and try again.");
+  const { results } = await env.DB.prepare("SELECT id FROM items").all(); // no IN (...): D1 allows 100 bound params
+  const known = new Set(results.map((r) => r.id));
+  if (!ids.every((id) => known.has(id))) return error(400, "unknown_id", "Couldn't save the order. Reload the page and try again.");
   await env.DB.batch(ids.map((id, i) => env.DB.prepare("UPDATE items SET position = ? WHERE id = ?").bind(i, id)));
   return json({ ok: true });
 }
@@ -145,6 +160,7 @@ async function route(request, env, path) {
   if (m === "PUT" && (id = path.match(/^raw\/([\w-]+)$/)?.[1])) return localRawPut(request, env, id);
   if (m === "PATCH" && (id = path.match(/^items\/([\w-]+)$/)?.[1])) return patchItem(request, env, id);
   if (m === "DELETE" && (id = path.match(/^items\/([\w-]+)$/)?.[1])) return deleteItem(env, id);
+  if (m === "POST" && (id = path.match(/^items\/([\w-]+)\/retry$/)?.[1])) return retryItem(env, id);
   if (m === "PUT" && path === "order") return putOrder(request, env);
   if (m === "GET" && path === "site") return json(await getSite(env));
   if (m === "PUT" && path === "site") return putSite(request, env);

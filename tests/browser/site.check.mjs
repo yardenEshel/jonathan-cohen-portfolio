@@ -48,6 +48,14 @@ const failed = await run([
     assert(await page.ev(`!document.querySelector('[data-site-link="instagram"]').hidden`), "instagram hidden");
     assert(await page.ev(`document.querySelector('[data-site-link="facebook"]').hidden`), "facebook shown though empty");
   }],
+  ["footer has no hard-coded template links", async () => {
+    for (const path of ["/", "/dist/about_me.html", "/dist/contact.html"]) {
+      await page.goto(`${SITE}${path}`);
+      await sleep(1000);
+      const stray = await page.ev(`[...document.querySelectorAll('footer a')].filter((a) => !a.dataset.siteLink && !a.hidden).map((a) => a.href)`);
+      assert(stray.length === 0, `${path}: ${stray.join(", ")}`);
+    }
+  }],
   ["gallery loads from /api/media", async () => {
     await page.goto(`${SITE}/`);
     await page.waitFor(`[...document.querySelectorAll('#gallery img')].some(i => i.currentSrc.includes(${JSON.stringify(photo.photo.base)}) && i.complete && i.naturalWidth > 0)`);
