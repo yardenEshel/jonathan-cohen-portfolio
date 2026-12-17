@@ -1,0 +1,17 @@
+{
+  "name": "jonathan-cohen-portfolio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev:site": "wrangler dev -c wrangler.site.jsonc --port 8787 --persist-to .wrangler/state",
+    "dev:admin": "wrangler dev -c wrangler.admin.jsonc --port 8788 --persist-to .wrangler/state",
+    "db:migrate:local": "wrangler d1 migrations apply portfolio --local -c wrangler.site.jsonc --persist-to .wrangler/state",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.12.1",
+    "aws4fetch": "^1.0.20",
+    "vitest": "~4.1.0",
+    "wrangler": "^4.175.0"
+  }
+}

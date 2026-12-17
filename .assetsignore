@@ -1,0 +1,18 @@
+# Only the public site is uploaded as static assets
+.*
+node_modules
+data/photos
+data/videos
+media
+spikes
+tools
+tests
+docs
+workers
+package.json
+package-lock.json
+wrangler.*.jsonc
+vitest.config.js
+README.md
+LICENSE
+src

@@ -1,0 +1,11 @@
+{
+  // Public site: static pages + /api (public + job) + /media (from R2)
+  "name": "jonathan-cohen",
+  "main": "workers/site/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": { "directory": ".", "binding": "ASSETS", "run_worker_first": ["/api/*", "/media/*"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "portfolio", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "workers/migrations" }
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "portfolio-media" }]
+}
