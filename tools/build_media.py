@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Turn originals in data/ into web-ready files in media/.
+
+Photos -> responsive widths in AVIF / WebP / JPEG (ICC profile kept).
+Videos -> H.264 HLS ladder (adaptive resolution) + poster frame.
+
+Usage:
+  python3 tools/build_media.py            # organize data/ (rename/sort), build anything new,
+                                          # add new items to data/media.json
+  python3 tools/build_media.py FILE ...   # build only these; print JSON records, touch nothing else
+"""
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for organize_media
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "data"
+OUT = ROOT / "media"
+
+PHOTO_EXT = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", ".dng"}
+VIDEO_EXT = {".mov", ".mp4", ".m4v", ".mkv"}
+PHOTO_WIDTHS = [480, 800, 1200, 1600, 2400, 3200]
+
+# Short-side ladder (works for landscape and portrait). kbps = max bitrate cap.
+VIDEO_LADDER = [(2160, 20000), (1440, 12000), (1080, 7000), (720, 4000), (480, 1800)]
+
+
+def run(cmd):
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def slug(path):
+    return re.sub(r"[^a-z0-9]+", "-", path.stem.lower()).strip("-")
+
+
+def avg_color(path):
+    """Average colour as #rrggbb (shown in the tile while the real image loads)."""
+    tmp = OUT / ".avg.png"
+    run(["vipsthumbnail", str(path), "--size", "1x1!", "-o", str(tmp)])
+    vals = subprocess.check_output(["vips", "getpoint", str(tmp), "0", "0"], text=True).split()
+    tmp.unlink(missing_ok=True)
+    r, g, b = (round(float(v)) for v in vals[:3])
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def image_size(path):
+    w = subprocess.check_output(["vipsheader", "-f", "width", str(path)], text=True).strip()
+    h = subprocess.check_output(["vipsheader", "-f", "height", str(path)], text=True).strip()
+    return int(w), int(h)
+
+
+def build_photo(src):
+    name = slug(src)
+    out = OUT / "photos" / name
+    out.mkdir(parents=True, exist_ok=True)
+    w, h = image_size(src)
+    widths = [x for x in PHOTO_WIDTHS if x < w] + [w]
+    for tw in widths:
+        # thumbnail applies EXIF rotation; keep=icc keeps the colour profile (e.g. Display P3)
+        for ext, opts in (("avif", "Q=60,compression=av1,effort=4"), ("webp", "Q=82"), ("jpg", "Q=85")):
+            target = out / f"{tw}.{ext}"
+            if not target.exists():
+                run(["vipsthumbnail", str(src), "--size", f"{tw}x", "-o", f"{target}[{opts},keep=icc]"])
+    rel = out.relative_to(ROOT).as_posix()
+    return {
+        "id": f"p-{name}",
+        "type": "photo",
+        "title": "",
+        "width": w,
+        "height": h,
+        "color": avg_color(out / f"{widths[0]}.jpg"),
+        "photo": {"base": rel, "widths": widths, "formats": ["avif", "webp", "jpg"]},
+    }
+
+
+def probe(src):
+    info = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0",
+        "-show_entries", "stream=width,height,r_frame_rate,color_transfer,pix_fmt:stream_side_data=rotation",
+        "-of", "json", str(src)]))
+    s = info["streams"][0]
+    # HDR (HLG / PQ) or 10-bit log footage would come out flat/washed-out through this SDR pipeline.
+    if s.get("color_transfer") in ("arib-std-b67", "smpte2084") or "10" in s.get("pix_fmt", ""):
+        raise ValueError(f"HDR/10-bit source ({s.get('color_transfer')}, {s.get('pix_fmt')}): "
+                         "export an SDR Rec.709 version first (DJI: normal colour, not HLG/D-Log)")
+    w, h = s["width"], s["height"]
+    rot = next((int(d.get("rotation", 0)) for d in s.get("side_data_list", []) if "rotation" in d), 0)
+    if abs(rot) % 180 == 90:  # phone-style rotated video: swap to displayed size
+        w, h = h, w
+    num, den = s["r_frame_rate"].split("/")
+    return w, h, float(num) / float(den)
+
+
+def build_video(src):
+    name = slug(src)
+    w, h, fps = probe(src)  # first: rejects HDR/log sources before anything is written
+    out = OUT / "videos" / name
+    out.mkdir(parents=True, exist_ok=True)
+    short = min(w, h)
+    portrait = h > w
+    # Top rung = source resolution (no upscaling); its cap = the nearest ladder cap at or above it.
+    top_cap = min((kb for s, kb in VIDEO_LADDER if s >= short), default=VIDEO_LADDER[0][1])
+    # skip rungs within 10% of the source (near-duplicates of the top rung)
+    rungs = [(short, top_cap)] + [(s, kb) for s, kb in VIDEO_LADDER if s < short * 0.9]
+    gop = round(fps * 2)  # keyframe every 2 s -> clean 2 s segments for fast switching
+
+    if not (out / "master.m3u8").exists():
+        n = len(rungs)
+        split = f"[0:v]split={n}" + "".join(f"[s{i}]" for i in range(n))
+        scales = ";".join(
+            f"[s{i}]scale={'%d:-2' % s if portrait else '-2:%d' % s}:flags=lanczos[v{i}]"
+            for i, (s, _) in enumerate(rungs))
+        cmd = ["ffmpeg", "-y", "-i", str(src), "-filter_complex", f"{split};{scales}"]
+        for i, (_, kb) in enumerate(rungs):
+            cmd += ["-map", f"[v{i}]",
+                    f"-c:v:{i}", "libx264", f"-preset:v:{i}", "medium", f"-crf:v:{i}", "20",
+                    f"-maxrate:v:{i}", f"{kb}k", f"-bufsize:v:{i}", f"{kb * 2}k",
+                    f"-profile:v:{i}", "high", f"-pix_fmt:v:{i}", "yuv420p"]
+        cmd += ["-an", "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
+                "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+                "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod",
+                "-hls_flags", "independent_segments", "-hls_segment_type", "mpegts",
+                "-hls_segment_filename", str(out / "%v" / "seg_%03d.ts"),
+                "-master_pl_name", "master.m3u8",
+                "-var_stream_map", " ".join(f"v:{i},name:{s}p" for i, (s, _) in enumerate(rungs)),
+                str(out / "%v" / "index.m3u8")]
+        run(cmd)
+
+    poster = out / "poster.jpg"
+    if not poster.exists():
+        run(["ffmpeg", "-y", "-ss", "0.5", "-i", str(src), "-frames:v", "1", "-q:v", "3", str(poster)])
+    for tw in (800, 1600):
+        p = out / f"poster-{tw}.webp"
+        if not p.exists():
+            run(["vipsthumbnail", str(poster), "--size", f"{tw}x", "-o", f"{p}[Q=80]"])
+
+    rel = out.relative_to(ROOT).as_posix()
+    return {
+        "id": f"v-{name}",
+        "type": "video",
+        "title": "",
+        "width": w,
+        "height": h,
+        "color": avg_color(poster),
+        "video": {"hls": f"{rel}/master.m3u8", "poster": f"{rel}/poster-1600.webp",
+                  "posterSmall": f"{rel}/poster-800.webp"},
+    }
+
+
+def build(f):
+    """Build one file; returns its record or None (reason printed to stderr)."""
+    ext = f.suffix.lower()
+    try:
+        if ext in PHOTO_EXT:
+            return build_photo(f)
+        if ext in VIDEO_EXT:
+            return build_video(f)
+    except subprocess.CalledProcessError as e:
+        print(f"FAILED {f.name}: {e.stderr.decode()[-800:]}", file=sys.stderr)
+    except ValueError as e:
+        print(f"SKIPPED {f.name}: {e}", file=sys.stderr)
+    return None
+
+
+def main(args):
+    if args:
+        for f in map(Path, args):
+            item = build(f)
+            if item:
+                print(json.dumps(item), flush=True)
+        return
+
+    # Default: organize, then build everything (finished outputs are skipped) and register new items.
+    import organize_media
+    organize_media.main()
+    manifest_path = SRC / "media.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"items": []}
+    known = {i["id"] for i in manifest["items"]}
+    added = []
+    for f in sorted((SRC / "photos").glob("*")) + sorted((SRC / "videos").glob("*")):
+        if f.name.startswith("."):
+            continue
+        print(f"build {f.relative_to(ROOT)}", file=sys.stderr, flush=True)
+        item = build(f)
+        if item and item["id"] not in known:
+            item.update({"location": "", "source": "Jonathan"})
+            manifest["items"].append(item)
+            added.append(item["id"])
+    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+    print(f"added {len(added)} new item(s) to data/media.json: {', '.join(added) or '-'}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
