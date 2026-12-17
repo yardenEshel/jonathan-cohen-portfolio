@@ -1,0 +1,52 @@
+name: Encode uploaded media
+
+# Started by the admin (repository_dispatch "encode" with the item id) after Jonathan uploads a file,
+# or by hand from the Actions tab (leave item_id empty to process everything still waiting).
+on:
+  repository_dispatch:
+    types: [encode]
+  workflow_dispatch:
+    inputs:
+      item_id:
+        description: "Item id to encode (empty = all pending)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: encode-${{ github.event.client_payload.item_id || inputs.item_id || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  encode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ffmpeg and libvips (AVIF + HEIC)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            ffmpeg libvips-tools libheif-plugin-aomenc libheif-plugin-libde265
+
+      - name: Encode and publish
+        env:
+          JOB_TOKEN: ${{ secrets.JOB_TOKEN }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          # Passed through env (never interpolated into the script) and checked below.
+          ITEM_ID: ${{ github.event.client_payload.item_id || inputs.item_id }}
+        run: |
+          if [ -z "$JOB_TOKEN" ] || [ -z "$SITE_URL" ]; then
+            echo "::error::Set the JOB_TOKEN and SITE_URL repository secrets (see docs/setup.md)"; exit 1
+          fi
+          if [ -n "$ITEM_ID" ]; then
+            if ! printf '%s' "$ITEM_ID" | grep -Eq '^[A-Za-z0-9-]{1,100}$'; then
+              echo "::error::Bad item id"; exit 1
+            fi
+            python3 tools/encode_job.py --api "$SITE_URL" --item "$ITEM_ID"
+          else
+            python3 tools/encode_job.py --api "$SITE_URL" --pending
+          fi
