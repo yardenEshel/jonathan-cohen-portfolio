@@ -44,7 +44,8 @@ def avg_color(path):
         tmp = Path(d) / "avg.png"
         run(["vipsthumbnail", str(path), "--size", "1x1!", "-o", str(tmp)])
         vals = subprocess.check_output(["vips", "getpoint", str(tmp), "0", "0"], text=True).split()
-    r, g, b = (round(float(v)) for v in vals[:3])
+    vals = [round(float(v)) for v in vals]
+    r, g, b = vals[:3] if len(vals) >= 3 else vals[:1] * 3  # greyscale (+alpha) has 1–2 bands
     return f"#{r:02x}{g:02x}{b:02x}"
 
 

@@ -1,6 +1,6 @@
-// Gallery: justified rows of photos + videos, rendered from MEDIA_URL.
-// Later: point MEDIA_URL at the database API; photo/video URLs come from the media host.
-const MEDIA_URL = "data/media.json";
+// Gallery: justified rows of photos + videos, rendered from MEDIA_URL (the site Worker's API,
+// which lists ready + visible items in the order set in the admin). Media paths are served from /media/*.
+const MEDIA_URL = "/api/media";
 
 const GAP = 12; // px between tiles (matches CSS)
 const FORMATS = [

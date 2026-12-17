@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Jonathan Cohen - About Me</title>
   <meta name="description"
-    content="Hello there, I'm Sophia Williams – an intrepid explorer through the lens, on a relentless quest to capture the world's boundless wonders. Join me in unraveling the extraordinary through my lens as I embark on a visual journey like no other.">
+    content="Jonathan Cohen – aerial photography and film. Drone photos and videos from above.">
   <!-- Favicon -->
   <link rel="icon" type="image/x-icon" href="./assets/favicon.ico" />
   <link rel="stylesheet" href="output.css" />
@@ -83,13 +83,9 @@
     <div class="grid grid-cols-2 gap-14 md:gap-20">
       <div class="col-span-2 md:col-span-1">
         <div
+          data-site-photo-frame="about" hidden
           class="bg-white dark:bg-neutral-900 p-5 pb-28 m-6 md:m-12 shadow-lg border border-gray-100 dark:border-neutral-800 hover:rotate-0 transition duration-500 -rotate-6 relative">
-          <picture>
-            <source type="image/avif" srcset="../media/photos/2025-04-03-144801-photo/800.avif 800w, ../media/photos/2025-04-03-144801-photo/1200.avif 1200w" sizes="(min-width: 768px) 40vw, 90vw">
-            <source type="image/webp" srcset="../media/photos/2025-04-03-144801-photo/800.webp 800w, ../media/photos/2025-04-03-144801-photo/1200.webp 1200w" sizes="(min-width: 768px) 40vw, 90vw">
-            <img src="../media/photos/2025-04-03-144801-photo/1200.jpg" alt="Photo by Jonathan Cohen" loading="lazy" decoding="async"
-              class="smooth-edges flex flex-col w-full aspect-square object-cover h-auto" />
-          </picture>
+          <picture data-site-photo="about" class="block w-full aspect-square"></picture>
           <div class="absolute bottom-0 left-0 right-0 text-center">
             <p class="text-gray-800 dark:text-slate-200 pb-7 h-full text-6xl font-nothingyoucoulddo">me</p>
           </div>
@@ -97,33 +93,8 @@
 
       </div>
       <section class="font-normal text-center text-base md:text-start mx-3 col-span-2 md:col-span-1 my-auto">
-        <div class="block md:hidden">
-          <p class="text-3xl font-serif font-bold mb-1">Hello there,</p>
-          <p class="text-3xl font-serif font-bold mb-6">I'm Sophia <span class="animate-wave">👋</span></p>
-        </div>
-        <p class="hidden md:block text-3xl font-serif font-bold mb-6">Hello there, I'm Sophia
-          <span class="animate-wave">👋</span>
-        </p>
-        <p class="mb-4">
-          I'm a San Francisco-based photographer with over 6 years of
-          experience in capturing unforgettable moments. I specialize in
-          creating images that are both visually striking and emotionally
-          impactful, and I have developed a signature style that blends
-          natural beauty with vibrant colors and bold compositions.
-        </p>
-        <p class="mb-4">
-          When I'm not behind the camera, you can find me exploring the city's
-          diverse neighborhoods, trying out new restaurants, or spending time
-          with my family and friends. I believe that every moment is an
-          opportunity to experience something new and to create memories that
-          will last a lifetime.
-        </p>
-        <p>
-          Thank you for taking the time to learn a little bit about me and my
-          work. If you're interested in collaborating or would like to see
-          more of my portfolio, please don't hesitate to get in touch. Let's
-          work together to bring your vision to life!
-        </p>
+        <p class="text-3xl font-serif font-bold mb-6">Hello there, I'm Jonathan <span class="animate-wave">👋</span></p>
+        <div data-site="about_text"></div>
       </section>
     </div>
   </div>
@@ -138,7 +109,7 @@
           </p>
           <div class="flex mx-auto">
             <div class="mx-auto space-x-6 flex mt-8 text-gray-600 dark:text-gray-300">
-              <a class="transition duration-300 hover:opacity-75" href="https://www.facebook.com" target="_blank"
+              <a class="transition duration-300 hover:opacity-75" data-site-link="facebook" hidden target="_blank"
                 rel="noreferrer">
                 <span class="sr-only"> Facebook </span>
                 <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -147,7 +118,7 @@
                     clipRule="evenodd" />
                 </svg>
               </a>
-              <a class="transition duration-300 hover:opacity-75" href="https://www.instagram.com" target="_blank"
+              <a class="transition duration-300 hover:opacity-75" data-site-link="instagram" hidden target="_blank"
                 rel="noreferrer">
                 <span class="sr-only"> Instagram </span>
                 <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -156,7 +127,7 @@
                     clipRule="evenodd" />
                 </svg>
               </a>
-              <a class="transition duration-300 hover:opacity-75" href="https://twitter.com" target="_blank"
+              <a class="transition duration-300 hover:opacity-75" data-site-link="twitter" hidden target="_blank"
                 rel="noreferrer">
                 <span class="sr-only"> Twitter </span>
                 <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -164,13 +135,18 @@
                     d="M8.29 20.251c7.547 0 11.675-6.253 11.675-11.675 0-.178 0-.355-.012-.53A8.348 8.348 0 0022 5.92a8.19 8.19 0 01-2.357.646 4.118 4.118 0 001.804-2.27 8.224 8.224 0 01-2.605.996 4.107 4.107 0 00-6.993 3.743 11.65 11.65 0 01-8.457-4.287 4.106 4.106 0 001.27 5.477A4.072 4.072 0 012.8 9.713v.052a4.105 4.105 0 003.292 4.022 4.095 4.095 0 01-1.853.07 4.108 4.108 0 003.834 2.85A8.233 8.233 0 012 18.407a11.616 11.616 0 006.29 1.84" />
                 </svg>
               </a>
-              <a class="transition duration-300 hover:opacity-75" href="https://www.linkedin.com" target="_blank"
+              <a class="transition duration-300 hover:opacity-75" data-site-link="linkedin" hidden target="_blank"
                 rel="noreferrer">
                 <span class="sr-only">LinkedIn</span>
                 <svg class="w-6 h-6" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     d="M19 0h-14c-2.761 0-5 2.239-5 5v14c0 2.761 2.239 5 5 5h14c2.762 0 5-2.239 5-5v-14c0-2.761-2.238-5-5-5zm-11 19h-3v-11h3v11zm-1.5-12.268c-.966 0-1.75-.79-1.75-1.764s.784-1.764 1.75-1.764 1.75.79 1.75 1.764-.783 1.764-1.75 1.764zm13.5 12.268h-3v-5.604c0-3.368-4-3.113-4 0v5.604h-3v-11h3v1.765c1.396-2.586 7-2.777 7 2.476v6.759z" />
                 </svg>
+              </a>
+              <a class="transition duration-300 hover:opacity-75" data-site-link="behance" hidden target="_blank"
+                rel="noreferrer">
+                <span class="sr-only">Behance</span>
+                <span aria-hidden="true" class="font-bold">Bē</span>
               </a>
             </div>
           </div>
@@ -183,6 +159,7 @@
   </footer>
   <script src="fade_in.js"></script>
   <script src="menu.js"></script>
+  <script src="../js/site.js"></script>
 </body>
 
 </html>
