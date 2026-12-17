@@ -1,0 +1,66 @@
+import { env, SELF } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
+import { toPublic } from "../../workers/shared/db.js";
+import { insertItem } from "./helpers.js";
+
+describe("site worker", () => {
+  it("GET /api/media returns only ready+visible items in position order", async () => {
+    await insertItem({ id: "p-b", slug: "b", position: 2 });
+    await insertItem({ id: "p-a", slug: "a", position: 1 });
+    await insertItem({ id: "p-hidden", slug: "h", position: 0, visible: 0 });
+    await insertItem({ id: "p-proc", slug: "p", position: 0, status: "processing" });
+    const res = await SELF.fetch("https://x/api/media");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("public, max-age=60");
+    const { items } = await res.json();
+    expect(items.map((i) => i.id)).toEqual(["p-a", "p-b"]);
+  });
+
+  it("GET /api/media item shape matches media.json", async () => {
+    const row = await insertItem({ id: "v-clip", type: "video", slug: "clip", width: 1466, height: 2156, title: "Lagoon", location: "Krabi",
+      paths: JSON.stringify({ video: { hls: "media/videos/clip/master.m3u8", poster: "media/videos/clip/poster-1600.webp", posterSmall: "media/videos/clip/poster-800.webp" } }) });
+    expect(toPublic(row)).toEqual({
+      id: "v-clip", type: "video", title: "Lagoon", location: "Krabi", width: 1466, height: 2156, color: "#123456",
+      video: { hls: "media/videos/clip/master.m3u8", poster: "media/videos/clip/poster-1600.webp", posterSmall: "media/videos/clip/poster-800.webp" },
+    });
+    const { items } = await (await SELF.fetch("https://x/api/media")).json();
+    expect(items.find((i) => i.id === "v-clip")).toEqual(toPublic(row));
+  });
+
+  it("GET /media serves bytes with immutable cache and content-type", async () => {
+    await env.MEDIA.put("media/photos/a/800.webp", new Uint8Array([1, 2, 3]));
+    const res = await SELF.fetch("https://x/media/photos/a/800.webp");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/webp");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
+  });
+
+  it("GET /media playlist is short-cached with HLS type", async () => {
+    await env.MEDIA.put("media/videos/c/master.m3u8", "#EXTM3U");
+    const res = await SELF.fetch("https://x/media/videos/c/master.m3u8");
+    expect(res.headers.get("content-type")).toBe("application/vnd.apple.mpegurl");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    await res.arrayBuffer();
+  });
+
+  it("GET /media honours Range", async () => {
+    await env.MEDIA.put("media/videos/c/1080p/seg_000.ts", new Uint8Array(100).map((_, i) => i));
+    const res = await SELF.fetch("https://x/media/videos/c/1080p/seg_000.ts", { headers: { Range: "bytes=10-19" } });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("content-range")).toBe("bytes 10-19/100");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array(10).map((_, i) => i + 10));
+  });
+
+  it("GET /media missing key is 404", async () => {
+    const res = await SELF.fetch("https://x/media/photos/nope/1.jpg");
+    expect(res.status).toBe(404);
+    await res.arrayBuffer();
+  });
+
+  it("GET /api/site returns settings", async () => {
+    await env.DB.prepare("INSERT INTO site (key, value) VALUES ('contact_email', 'j@example.com')").run();
+    const res = await SELF.fetch("https://x/api/site");
+    expect(await res.json()).toEqual({ contact_email: "j@example.com" });
+  });
+});
