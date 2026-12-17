@@ -1,5 +1,6 @@
 import { getSite, listPublic } from "../shared/db.js";
 import { error, json } from "../shared/http.js";
+import { handleJob } from "./job.js";
 
 const TYPES = {
   m3u8: "application/vnd.apple.mpegurl",
@@ -44,6 +45,7 @@ export default {
     if (request.method === "GET" && path.startsWith("/media/")) {
       return serveMedia(request, env, decodeURIComponent(path.slice(1)));
     }
+    if (path.startsWith("/api/job/")) return handleJob(request, env, decodeURIComponent(path.slice(9)));
     if (path.startsWith("/api/")) return error(404, "not_found");
     return env.ASSETS.fetch(request);
   },
