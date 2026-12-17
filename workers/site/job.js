@@ -58,6 +58,27 @@ export async function handleJob(request, env, path) {
     return json({ id, slug }, 201);
   }
 
+  // Reserve the item's final slug before any file is uploaded, so two shots from the same second
+  // never write into the same media folder. Idempotent for retries of the same item.
+  if (m === "POST" && path.startsWith("claim/")) {
+    const id = path.slice(6);
+    const { slug } = await request.json();
+    if (!SLUG_RE.test(slug || "")) return error(400, "bad_request");
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const item = await row(env, id);
+      if (!item) return error(410, "item_deleted");
+      if (item.slug === slug || new RegExp(`^${slug}-\\d+$`).test(item.slug)) return json({ slug: item.slug });
+      const unique = await uniqueSlug(env, slug);
+      try {
+        await env.DB.prepare("UPDATE items SET slug = ? WHERE id = ?").bind(unique, id).run();
+        return json({ slug: unique });
+      } catch (e) {
+        if (!String(e).includes("UNIQUE")) throw e; // lost a race for this slug; pick the next one
+      }
+    }
+    return error(409, "slug_conflict");
+  }
+
   if (m === "POST" && path.startsWith("complete/")) {
     const id = path.slice(9);
     const b = await request.json();

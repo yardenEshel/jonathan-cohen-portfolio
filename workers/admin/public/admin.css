@@ -1,0 +1,62 @@
+:root { --bg: #000; --fg: #fff; --muted: #9a9a9a; --line: #2a2a2a; --card: #111; --amber: #f5a524; --red: #f04438; --green: #3ccf91; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 Signika, system-ui, sans-serif; padding: 24px clamp(16px, 5vw, 80px) 80px; }
+header h1 { margin: 0; font-size: 26px; letter-spacing: .02em; }
+.sub { margin: 0 0 24px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; font-size: 13px; }
+h2 { font-size: 18px; margin: 0 0 12px; }
+.panel { border-top: 1px solid var(--line); padding: 24px 0; }
+.hint { color: var(--muted); font-size: 14px; margin: 4px 0 12px; }
+.msg { margin: 8px 0; color: var(--muted); }
+.msg.error { color: var(--red); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: var(--fg); color: var(--bg); border: 0; border-radius: 6px; padding: 8px 16px; cursor: pointer; }
+button.ghost { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+button.danger { background: var(--red); color: #fff; }
+input, select, textarea { width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+.row { display: flex; gap: 12px; align-items: center; }
+
+.meter-bar { height: 10px; background: var(--card); border-radius: 5px; overflow: hidden; max-width: 520px; }
+.meter-bar span { display: block; height: 100%; width: 0; background: var(--green); transition: width .4s; }
+.meter.warn .meter-bar span { background: var(--amber); }
+.meter.full .meter-bar span { background: var(--red); }
+.meter-text { margin: 8px 0 0; }
+
+.drop { display: block; border: 2px dashed var(--line); border-radius: 10px; padding: 32px; text-align: center; cursor: pointer; transition: border-color .2s, background .2s; }
+.drop.over { border-color: var(--fg); background: #0b0b0b; }
+.drop.blocked { opacity: .5; cursor: not-allowed; }
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.drop .hint { display: block; margin-top: 8px; }
+.uploads { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
+.uploads li { display: grid; grid-template-columns: 1fr 200px auto; gap: 12px; align-items: center; font-size: 14px; }
+.uploads progress { width: 100%; accent-color: var(--fg); }
+
+.items { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: grab; transition: opacity .2s, border-color .2s; }
+.card.dragging { opacity: .4; }
+.card.drop-target { border-color: var(--fg); }
+.thumb { aspect-ratio: 16 / 10; background: #1a1a1a; position: relative; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .kind { position: absolute; left: 8px; top: 8px; font-size: 12px; background: rgba(0,0,0,.6); padding: 2px 8px; border-radius: 10px; }
+.card-body { padding: 12px; display: grid; gap: 8px; }
+.card-body input { padding: 6px 8px; font-size: 14px; }
+.card-foot { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.card-foot .spacer { flex: 1; }
+.card-foot button { padding: 4px 10px; font-size: 13px; }
+.status { font-size: 12px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--line); white-space: nowrap; }
+.status.ready { border-color: var(--green); color: var(--green); }
+.status.processing, .status.uploading { border-color: var(--amber); color: var(--amber); }
+.status.failed { border-color: var(--red); color: var(--red); }
+.status.hidden { color: var(--muted); }
+.error-text { color: var(--red); font-size: 13px; margin: 0; }
+.toggle { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.toggle input { width: auto; }
+
+.site-form { display: grid; gap: 12px; max-width: 640px; }
+.site-form label { display: grid; gap: 4px; font-size: 14px; color: var(--muted); }
+
+dialog { background: var(--card); color: var(--fg); border: 1px solid var(--line); border-radius: 10px; padding: 24px; max-width: 420px; }
+dialog::backdrop { background: rgba(0,0,0,.7); }
+dialog .row { justify-content: flex-end; margin-top: 16px; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

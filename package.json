@@ -3,8 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:site": "wrangler dev -c wrangler.site.jsonc --port 8787 --persist-to .wrangler/state",
-    "dev:admin": "wrangler dev -c wrangler.admin.jsonc --port 8788 --persist-to .wrangler/state",
+    "dev": "wrangler dev -c wrangler.dev.jsonc -c wrangler.site.jsonc -c wrangler.admin.jsonc --port 8787 --persist-to .wrangler/state",
     "db:migrate:local": "wrangler d1 migrations apply portfolio --local -c wrangler.site.jsonc --persist-to .wrangler/state",
     "test": "vitest run"
   },

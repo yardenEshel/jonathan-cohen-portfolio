@@ -1,0 +1,10 @@
+{
+  // Local development router only — never deploy this config. See workers/dev/router.js.
+  "name": "dev-router",
+  "main": "workers/dev/router.js",
+  "compatibility_date": "2026-11-01",
+  "services": [
+    { "binding": "SITE", "service": "jonathan-cohen" },
+    { "binding": "ADMIN", "service": "jonathan-cohen-admin" }
+  ]
+}

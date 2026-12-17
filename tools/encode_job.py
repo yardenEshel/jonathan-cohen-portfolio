@@ -80,7 +80,8 @@ def run_remote(api, item):
             work = Path(d)
             src = work / Path(item["raw_key"]).name
             api.download(f"raw/{item['id']}", src)
-            name = slug(final_name(src, item["type"], set()))
+            wanted = slug(final_name(src, item["type"], set()))
+            name = api.call("POST", f"claim/{item['id']}", {"slug": wanted})["slug"]  # unique before any upload
             publish(api, item["id"], src, item["type"], name, work)
         return True
     except Exception as e:  # noqa: BLE001 — every failure is reported to the admin

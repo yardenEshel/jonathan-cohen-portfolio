@@ -1,0 +1,97 @@
+// Admin dashboard end-to-end check. Needs the dev server:
+//   npm run dev   (site: http://localhost:8787, admin: http://admin.localhost:8787)
+// Run: node tests/browser/admin.check.mjs [screenshot-dir]
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { assert, launch, run, sleep } from "./cdp.mjs";
+
+const ADMIN = "http://admin.localhost:8787";
+const SITE = "http://localhost:8787";
+const token = readFileSync(".dev.vars", "utf8").match(/^JOB_TOKEN=(.+)$/m)[1].trim();
+const shots = process.argv[2];
+
+const dir = mkdtempSync(join(tmpdir(), "admin-check-"));
+const stamp = new Date(Date.now() - Math.floor(Math.random() * 1e9)).toISOString().replace(/\D/g, "").slice(0, 14);
+const jpg = join(dir, `dji_fly_${stamp.slice(0, 8)}_${stamp.slice(8, 14)}_0001_1_photo.jpg`);
+const jpg2 = join(dir, `dji_fly_${stamp.slice(0, 8)}_${stamp.slice(8, 14)}_0002_1_photo.jpg`);
+execFileSync("vips", ["black", jpg, "320", "200", "--bands", "3"]);
+execFileSync("vips", ["black", jpg2, "200", "320", "--bands", "3"]);
+
+const page = await launch();
+const card = (id) => `document.querySelector('[data-id="${id}"]')`;
+let id;
+let ids = [];
+
+const failed = await run([
+  ["shows storage meter", async () => {
+    await page.goto(ADMIN);
+    await page.waitFor(`/of 9\\.5 GB used/.test(document.querySelector('#storage')?.textContent || '')`);
+  }],
+  ["uploads a jpg and shows processing", async () => {
+    const before = await page.ev(`[...document.querySelectorAll('[data-id]')].map(e => e.dataset.id)`);
+    await page.setFiles("#file-input", [jpg, jpg2]);
+    await page.waitFor(`[...document.querySelectorAll('[data-id]')].length > ${before.length + 1}`, 15000);
+    ids = await page.ev(`[...document.querySelectorAll('[data-id]')].map(e => e.dataset.id).filter(i => !${JSON.stringify(before)}.includes(i))`);
+    id = ids[0];
+    await page.waitFor(`/Processing/.test(${card(id)}?.querySelector('.status')?.textContent || '')`, 15000);
+    await page.waitFor(`/Processing/.test(${card(ids[1])}?.querySelector('.status')?.textContent || '')`, 15000);
+    execFileSync("python3", ["tools/encode_job.py", "--api", SITE, "--pending"], { env: { ...process.env, JOB_TOKEN: token }, stdio: "ignore" });
+    await page.waitFor(`/Live/.test(${card(id)}?.querySelector('.status')?.textContent || '')`, 60000, 1000);
+  }],
+  ["edits title and it appears on the public /api/media", async () => {
+    await page.ev(`(() => { const i = ${card(id)}.querySelector('input[name=title]'); i.focus(); i.value = 'Lagoon at dawn'; i.blur(); })()`);
+    await sleep(1500);
+    const { items } = await (await fetch(`${SITE}/api/media`)).json();
+    assert(items.find((i) => i.id === id)?.title === "Lagoon at dawn", "title not public");
+  }],
+  ["escapes html in titles", async () => {
+    await page.ev(`(() => { const i = ${card(id)}.querySelector('input[name=title]'); i.focus(); i.value = '<img src=x onerror=alert(1)>'; i.blur(); })()`);
+    await sleep(1500);
+    await page.goto(ADMIN);
+    await page.waitFor(`!!${card(id)}`);
+    assert(await page.ev(`!document.querySelector('img[src="x"]')`), "admin rendered raw HTML");
+    assert(await page.ev(`${card(id)}.querySelector('input[name=title]').value === '<img src=x onerror=alert(1)>'`), "title not kept as text");
+    await page.goto(SITE);
+    await sleep(2500);
+    assert(await page.ev(`!document.querySelector('img[src="x"]')`), "public gallery rendered raw HTML");
+    assert(!page.errors.some((e) => e.includes("alert")), "alert fired");
+  }],
+  ["reorder persists after reload", async () => {
+    await page.goto(ADMIN);
+    await page.waitFor(`document.querySelectorAll('[data-id]').length >= 2`);
+    const order = await page.ev(`[...document.querySelectorAll('[data-id]')].map(e => e.dataset.id)`);
+    // drag the last card onto the first (HTML5 drag events, as a browser would fire them)
+    await page.ev(`(() => {
+      const cards = document.querySelectorAll('[data-id]'); const from = cards[cards.length - 1], to = cards[0];
+      const dt = new DataTransfer();
+      from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+      to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      from.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+    })()`);
+    await sleep(1500);
+    await page.goto(ADMIN);
+    await page.waitFor(`document.querySelectorAll('[data-id]').length >= 2`);
+    const after = await page.ev(`[...document.querySelectorAll('[data-id]')].map(e => e.dataset.id)`);
+    assert(after[0] === order[order.length - 1], `expected ${order[order.length - 1]} first, got ${after[0]}`);
+  }],
+  ["delete removes item", async () => {
+    if (shots) await page.screenshot(join(shots, "admin.jpg"));
+    await page.ev(`${card(id)}.querySelector('.delete').click()`);
+    await page.waitFor(`document.querySelector('#confirm[open]') && /delete/i.test(document.querySelector('#confirm').textContent)`);
+    await page.ev(`document.querySelector('#confirm .yes').click()`);
+    await page.waitFor(`!${card(id)}`);
+    await page.goto(ADMIN);
+    await sleep(1000);
+    assert(await page.ev(`!${card(id)}`), "item came back after reload");
+  }],
+]);
+
+// clean up the second test upload
+for (const extra of ids.slice(1)) await fetch(`${ADMIN}/api/admin/items/${extra}`, { method: "DELETE" });
+
+if (page.errors.length) console.log("page errors:\n  " + page.errors.join("\n  "));
+await page.close();
+process.exit(failed || page.errors.length ? 1 : 0);

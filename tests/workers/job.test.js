@@ -81,4 +81,21 @@ describe("job API", () => {
     expect(body).toEqual({ id: "p-2025-04-03-142941-photo-2", slug: "2025-04-03-142941-photo-2" });
     expect(await row(body.id)).toMatchObject({ status: "processing", type: "photo" });
   });
+
+  it("claim reserves a unique slug before any upload (same-second clash)", async () => {
+    await insertItem({ id: "p-first", slug: "2025-06-01-101010-photo" });
+    await insertItem({ id: "p-u2", slug: "pending-p-u2", status: "processing", raw_key: "raw/p-u2/a.jpg", raw_bytes: 1 });
+    const res = await job("claim/p-u2", { method: "POST", body: JSON.stringify({ slug: "2025-06-01-101010-photo" }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ slug: "2025-06-01-101010-photo-2" });
+    expect((await row("p-u2")).slug).toBe("2025-06-01-101010-photo-2");
+    const again = await job("claim/p-u2", { method: "POST", body: JSON.stringify({ slug: "2025-06-01-101010-photo" }) });
+    expect(await again.json()).toEqual({ slug: "2025-06-01-101010-photo-2" });
+  });
+
+  it("claim on deleted item is 410", async () => {
+    const res = await job("claim/p-nope", { method: "POST", body: JSON.stringify({ slug: "x" }) });
+    expect(res.status).toBe(410);
+    await res.arrayBuffer();
+  });
 });

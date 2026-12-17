@@ -17,10 +17,12 @@ TOKEN = "t0ken"
 class FakeJobApi:
     """Minimal stand-in for the site Worker's /api/job routes; records every request."""
 
-    def __init__(self, raw_path=None, item_type="photo"):
+    def __init__(self, raw_path=None, item_type="photo", extra=None):
         self.requests = []
         self.raw_path = raw_path
         self.item_type = item_type
+        self.raws = {"x-1": raw_path, **(extra or {})}
+        self.claimed = set()
         api = self
 
         class H(BaseHTTPRequestHandler):
@@ -45,9 +47,17 @@ class FakeJobApi:
                     return self._send(401, {"error": "unauthorized"})
                 p = self.path
                 if self.command == "GET" and p == "/api/job/pending":
-                    return self._send(200, {"items": [{"id": "x-1", "type": api.item_type, "raw_key": "raw/x-1/" + api.raw_path.name}]})
-                if self.command == "GET" and p == "/api/job/raw/x-1":
-                    data = api.raw_path.read_bytes()
+                    return self._send(200, {"items": [{"id": i, "type": api.item_type, "raw_key": f"raw/{i}/" + r.name}
+                                                      for i, r in api.raws.items()]})
+                if self.command == "POST" and p.startswith("/api/job/claim/"):
+                    want, n, slug = json.loads(body)["slug"], 2, None
+                    slug = want
+                    while slug in api.claimed:
+                        slug, n = f"{want}-{n}", n + 1
+                    api.claimed.add(slug)
+                    return self._send(200, {"slug": slug})
+                if self.command == "GET" and p.startswith("/api/job/raw/"):
+                    data = api.raws[p.rsplit("/", 1)[1]].read_bytes()
                     self.send_response(200)
                     self.send_header("content-length", str(len(data)))
                     self.end_headers()
@@ -114,6 +124,22 @@ class TestEncodeJob(unittest.TestCase):
             self.assertGreater(body["bytes"], 0)
             self.assertEqual(sum(len(r[2]) for r in puts), body["bytes"])
             self.assertTrue(all(r[3] == f"Bearer {TOKEN}" for r in api.requests))
+        finally:
+            api.close()
+
+    def test_same_second_items_get_separate_folders(self):
+        first = self.make_jpeg()
+        second = self.dir / "dji_fly_20250403_142941_0002_1_photo.jpg"
+        subprocess.run(["vips", "black", str(second), "48", "64", "--bands", "3"], check=True)
+        api = FakeJobApi(first, "photo", extra={"x-2": second})
+        try:
+            res = run_tool(api, "--pending")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            a = api.of("PUT", "/api/job/media/photos/2025-04-03-142941-photo/")
+            b = api.of("PUT", "/api/job/media/photos/2025-04-03-142941-photo-2/")
+            self.assertEqual((len(a), len(b)), (3, 3))
+            slugs = sorted(json.loads(r[2])["slug"] for r in api.of("POST", "/api/job/complete/"))
+            self.assertEqual(slugs, ["2025-04-03-142941-photo", "2025-04-03-142941-photo-2"])
         finally:
             api.close()
 

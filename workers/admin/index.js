@@ -3,6 +3,7 @@
 // and refuse to serve anything if Access isn't configured.
 import { deletePrefix, getSite, purgeStale, toPublic, usage } from "../shared/db.js";
 import { error, json } from "../shared/http.js";
+import { serveMedia } from "../shared/media.js";
 import { verifyAccessJwt } from "./access.js";
 import { presignPut } from "./r2presign.js";
 
@@ -170,6 +171,9 @@ export default {
         if (e instanceof SyntaxError) return error(400, "bad_json");
         throw e;
       }
+    }
+    if (request.method === "GET" && url.pathname.startsWith("/media/")) {
+      return serveMedia(request, env, decodeURIComponent(url.pathname.slice(1)));
     }
     if (url.pathname.startsWith("/api/")) return error(404, "not_found");
     return env.ASSETS.fetch(request);

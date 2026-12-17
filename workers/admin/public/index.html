@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Jonathan Cohen — Manage portfolio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Signika:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <header>
+    <h1>JONATHAN COHEN</h1>
+    <p class="sub">Manage portfolio</p>
+  </header>
+
+  <main>
+    <section class="panel" aria-labelledby="storage-h">
+      <h2 id="storage-h">Storage</h2>
+      <div id="storage" class="meter" role="meter" aria-valuemin="0">
+        <div class="meter-bar"><span></span></div>
+        <p class="meter-text">Loading…</p>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="upload-h">
+      <h2 id="upload-h">Add photos &amp; videos</h2>
+      <label id="drop" class="drop" for="file-input">
+        <input id="file-input" type="file" multiple accept="image/*,video/*,.heic,.heif,.dng,.mov,.mkv">
+        <strong>Drop files here</strong> or click to choose.
+        <span class="hint">Photos: JPG, HEIC, PNG, TIFF, DNG. Videos: MOV, MP4. Use normal colour (not HLG / D-Log) for drone video.</span>
+      </label>
+      <p id="upload-msg" class="msg" role="alert" hidden></p>
+      <ul id="uploads" class="uploads"></ul>
+    </section>
+
+    <section class="panel" aria-labelledby="items-h">
+      <h2 id="items-h">Your work</h2>
+      <p class="hint">Drag cards to change the order on the site. Changes save automatically.</p>
+      <ul id="items" class="items"></ul>
+      <p id="items-empty" class="hint" hidden>Nothing here yet — add your first photo or video above.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="site-h">
+      <h2 id="site-h">About &amp; contact</h2>
+      <form id="site-form" class="site-form">
+        <label>About you <textarea name="about_text" rows="6" maxlength="4000"></textarea></label>
+        <label>About photo <select name="about_photo"><option value="">— none —</option></select></label>
+        <label>Contact email <input name="contact_email" type="email" maxlength="300"></label>
+        <label>Instagram link <input name="instagram" type="url" maxlength="300" placeholder="https://instagram.com/…"></label>
+        <label>Facebook link <input name="facebook" type="url" maxlength="300"></label>
+        <label>LinkedIn link <input name="linkedin" type="url" maxlength="300"></label>
+        <label>Behance link <input name="behance" type="url" maxlength="300"></label>
+        <label>X / Twitter link <input name="twitter" type="url" maxlength="300"></label>
+        <div class="row"><button type="submit">Save</button><span id="site-msg" class="msg" role="status"></span></div>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="confirm">
+    <p class="confirm-text"></p>
+    <div class="row"><button class="no" type="button">Keep it</button><button class="yes danger" type="button">Delete</button></div>
+  </dialog>
+
+  <script src="admin.js"></script>
+</body>
+</html>
