@@ -1,1 +1,168 @@
-export default { fetch: () => new Response("not found", { status: 404 }) };
+// Admin dashboard API. In production the hostname sits behind Cloudflare Access (email one-time code)
+// and REQUIRE_ACCESS=1 makes the Worker refuse anything that didn't come through Access.
+import { deletePrefix, getSite, purgeStale, toPublic, usage } from "../shared/db.js";
+import { error, json } from "../shared/http.js";
+import { presignPut } from "./r2presign.js";
+
+const PHOTO_EXT = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "dng"];
+const VIDEO_EXT = ["mov", "mp4", "m4v", "mkv"];
+const SITE_KEYS = ["about_text", "about_photo", "contact_email", "instagram", "facebook", "linkedin", "behance", "twitter"];
+const BUCKET = "portfolio-media";
+const MAX_TEXT = 120;
+
+const row = (env, id) => env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(id).first();
+const newId = (type) => `${type === "video" ? "v" : "p"}-u${Date.now().toString(36)}${crypto.getRandomValues(new Uint32Array(1))[0].toString(36)}`;
+const safeName = (name) => name.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "").slice(-100) || "upload";
+
+function adminItem(r) {
+  const pub = r.paths ? toPublic(r) : {};
+  return {
+    ...pub, id: r.id, type: r.type, slug: r.slug, title: r.title, location: r.location, width: r.width, height: r.height,
+    color: r.color, position: r.position, visible: !!r.visible, status: r.status, error: r.error,
+    bytes: r.bytes + r.raw_bytes, created_at: r.created_at,
+  };
+}
+
+async function createUpload(request, env) {
+  const { filename = "", size, contentType = "" } = await request.json();
+  const ext = filename.split(".").pop().toLowerCase();
+  const type = PHOTO_EXT.includes(ext) ? "photo" : VIDEO_EXT.includes(ext) ? "video" : null;
+  if (!type || !filename.includes(".")) return error(415, "unsupported_type", "Only photos (JPG, HEIC, PNG, TIFF, DNG) and videos (MOV, MP4, M4V, MKV).");
+  if (!Number.isSafeInteger(size) || size <= 0) return error(400, "bad_size");
+  const { usedBytes, limitBytes } = await usage(env);
+  if (usedBytes + size > limitBytes) return error(409, "storage_full", "Not enough free storage. Delete something first.");
+
+  const id = newId(type);
+  const rawKey = `raw/${id}/${safeName(filename)}`;
+  const { max } = await env.DB.prepare("SELECT COALESCE(MAX(position), -1) AS max FROM items").first();
+  await env.DB.prepare(
+    "INSERT INTO items (id, type, slug, status, raw_key, raw_bytes, position) VALUES (?, ?, ?, 'uploading', ?, ?, ?)"
+  ).bind(id, type, `pending-${id}`, rawKey, size, max + 1).run();
+
+  const headers = contentType ? { "content-type": contentType } : {};
+  const url = env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
+    ? await presignPut({ accountId: env.R2_ACCOUNT_ID, accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY, bucket: BUCKET, key: rawKey })
+    : `/api/admin/raw/${id}`;
+  return json({ id, upload: { url, method: "PUT", headers } }, 201);
+}
+
+// Dev-only stand-in for the presigned URL: stores the body as the item's raw object.
+async function localRawPut(request, env, id) {
+  if (env.R2_ACCOUNT_ID) return error(404, "not_found");
+  const item = await row(env, id);
+  if (!item || item.status !== "uploading") return error(404, "not_found");
+  await env.MEDIA.put(item.raw_key, request.body);
+  return new Response(null, { status: 204 });
+}
+
+async function dispatch(env, id) {
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return false;
+  const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json",
+      "user-agent": "portfolio-admin", "content-type": "application/json",
+    },
+    body: JSON.stringify({ event_type: "encode", client_payload: { item_id: id } }),
+  });
+  return res.ok;
+}
+
+async function completeUpload(env, id) {
+  const item = await row(env, id);
+  if (!item || item.status !== "uploading") return error(404, "not_found");
+  const obj = await env.MEDIA.head(item.raw_key);
+  if (!obj) return error(409, "upload_missing", "The file didn't finish uploading. Try again.");
+  await env.DB.prepare("UPDATE items SET status='processing', raw_bytes=? WHERE id=?").bind(obj.size, id).run();
+  return json({ ok: true, dispatched: await dispatch(env, id) });
+}
+
+async function patchItem(request, env, id) {
+  const b = await request.json();
+  const sets = [];
+  const vals = [];
+  for (const k of ["title", "location"]) {
+    if (typeof b[k] === "string") { sets.push(`${k} = ?`); vals.push(b[k].trim().slice(0, MAX_TEXT)); }
+  }
+  if (typeof b.visible === "boolean") { sets.push("visible = ?"); vals.push(b.visible ? 1 : 0); }
+  if (!sets.length) return error(400, "nothing_to_update");
+  const res = await env.DB.prepare(`UPDATE items SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
+  if (!res.meta.changes) return error(404, "not_found");
+  return json(adminItem(await row(env, id)));
+}
+
+async function putOrder(request, env) {
+  const { ids } = await request.json();
+  if (!Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) return error(400, "bad_order");
+  const { results } = await env.DB.prepare(`SELECT id FROM items WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all();
+  if (results.length !== ids.length) return error(400, "unknown_id");
+  await env.DB.batch(ids.map((id, i) => env.DB.prepare("UPDATE items SET position = ? WHERE id = ?").bind(i, id)));
+  return json({ ok: true });
+}
+
+async function deleteItem(env, id) {
+  const item = await row(env, id);
+  if (!item) return error(404, "not_found");
+  await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
+  if (!item.slug.startsWith("pending-")) await deletePrefix(env, `media/${item.type}s/${item.slug}/`);
+  if (item.raw_key) await env.MEDIA.delete(item.raw_key);
+  const site = await getSite(env);
+  if (site.about_photo === id) await env.DB.prepare("DELETE FROM site WHERE key = 'about_photo'").run();
+  return json({ ok: true });
+}
+
+async function putSite(request, env) {
+  const b = await request.json();
+  const keys = Object.keys(b);
+  if (!keys.length || keys.some((k) => !SITE_KEYS.includes(k) || typeof b[k] !== "string")) return error(400, "unknown_key");
+  if (b.about_photo) {
+    const p = await row(env, b.about_photo);
+    if (!p || p.type !== "photo" || p.status !== "ready") return error(400, "about_photo_not_ready_photo");
+  }
+  await env.DB.batch(keys.map((k) => {
+    const v = b[k].trim().slice(0, k === "about_text" ? 4000 : 300);
+    return v
+      ? env.DB.prepare("INSERT INTO site (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, v)
+      : env.DB.prepare("DELETE FROM site WHERE key = ?").bind(k);
+  }));
+  return json(await getSite(env));
+}
+
+async function route(request, env, path) {
+  const m = request.method;
+  let id;
+  if (m === "GET" && path === "usage") return json(await usage(env));
+  if (m === "GET" && path === "items") {
+    await purgeStale(env);
+    const { results } = await env.DB.prepare("SELECT * FROM items ORDER BY position, created_at").all();
+    return json({ items: results.map(adminItem) });
+  }
+  if (m === "POST" && path === "uploads") return createUpload(request, env);
+  if (m === "POST" && (id = path.match(/^uploads\/([\w-]+)\/complete$/)?.[1])) return completeUpload(env, id);
+  if (m === "PUT" && (id = path.match(/^raw\/([\w-]+)$/)?.[1])) return localRawPut(request, env, id);
+  if (m === "PATCH" && (id = path.match(/^items\/([\w-]+)$/)?.[1])) return patchItem(request, env, id);
+  if (m === "DELETE" && (id = path.match(/^items\/([\w-]+)$/)?.[1])) return deleteItem(env, id);
+  if (m === "PUT" && path === "order") return putOrder(request, env);
+  if (m === "GET" && path === "site") return json(await getSite(env));
+  if (m === "PUT" && path === "site") return putSite(request, env);
+  return error(404, "not_found");
+}
+
+export default {
+  async fetch(request, env) {
+    if (env.REQUIRE_ACCESS === "1" && !request.headers.get("cf-access-jwt-assertion")) {
+      return error(401, "access_required", "Sign in through Cloudflare Access.");
+    }
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/admin/")) {
+      try {
+        return await route(request, env, url.pathname.slice(11));
+      } catch (e) {
+        if (e instanceof SyntaxError) return error(400, "bad_json");
+        throw e;
+      }
+    }
+    if (url.pathname.startsWith("/api/")) return error(404, "not_found");
+    return env.ASSETS.fetch(request);
+  },
+};

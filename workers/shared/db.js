@@ -51,3 +51,27 @@ export async function uniqueSlug(env, slug) {
 }
 
 export const itemId = (type, slug) => `${type === "video" ? "v" : "p"}-${slug}`;
+
+export const STORAGE_LIMIT_BYTES = 9_500_000_000;
+const STALE = "datetime('now', '-6 hours')";
+
+// Bytes stored in R2 (finished media + originals still waiting). Abandoned uploads (> 6 h) don't count.
+export async function usage(env) {
+  const { used } = await env.DB.prepare(
+    `SELECT COALESCE(SUM(bytes + raw_bytes), 0) AS used FROM items
+     WHERE status != 'uploading' OR created_at >= ${STALE}`
+  ).first();
+  return { usedBytes: used, limitBytes: STORAGE_LIMIT_BYTES };
+}
+
+// Drops uploads that were started but never finished (> 6 h), with any partial raw object.
+export async function purgeStale(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT id, raw_key FROM items WHERE status = 'uploading' AND created_at < ${STALE}`
+  ).all();
+  for (const r of results) {
+    if (r.raw_key) await env.MEDIA.delete(r.raw_key);
+    await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(r.id).run();
+  }
+  return results.length;
+}
