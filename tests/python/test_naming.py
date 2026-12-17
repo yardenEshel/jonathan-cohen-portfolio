@@ -17,6 +17,10 @@ class TestNaming(unittest.TestCase):
         p = make_empty_file("dji_fly_20250404_131334_0029_1_video.mov")
         self.assertEqual(final_name(p, "video", {"2025-04-04_131334_video.mov"}), "2025-04-04_131334_video-2.mov")
 
+    def test_already_organized_name_is_kept(self):
+        p = make_empty_file("2025-04-04_112242_video.mov")
+        self.assertEqual(final_name(p, "video", set()), "2025-04-04_112242_video.mov")
+
     def test_slug(self):
         self.assertEqual(slug("2025-04-04_131334_video-2.mov"), "2025-04-04-131334-video-2")
 

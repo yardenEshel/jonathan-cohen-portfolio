@@ -75,7 +75,17 @@ def video_time(path):
         return None
 
 
+def organized_time(path):
+    """Time already decided by a previous organize run (name YYYY-MM-DD_HHMMSS_<kind>...)."""
+    if FINAL_NAME.match(path.name):
+        return dt.datetime.strptime(path.name[:17], "%Y-%m-%d_%H%M%S")
+    return None
+
+
 def capture_time(path, k):
+    t = organized_time(path)
+    if t:
+        return t
     for get in ((exif_time,) if k == "photo" else ()) + (filename_time,) + ((video_time,) if k == "video" else ()):
         t = get(path)
         if t:
