@@ -5,7 +5,7 @@
   "compatibility_date": "2026-11-01",
   "assets": { "directory": ".", "binding": "ASSETS", "run_worker_first": ["/api/*", "/media/*"] },
   "d1_databases": [
-    { "binding": "DB", "database_name": "portfolio", "database_id": "6f35732f-fe19-472b-8b42-84dbf1f85e68", "migrations_dir": "workers/migrations" }
+    { "binding": "DB", "database_name": "portfolio", "database_id": "6f35732f-fe19-472b-8b42-84dbf1f85e68", "preview_database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "workers/migrations" }
   ],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "portfolio-media" }]
 }
