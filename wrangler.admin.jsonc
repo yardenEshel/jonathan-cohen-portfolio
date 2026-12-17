@@ -6,7 +6,7 @@
   "compatibility_date": "2026-11-01",
   "assets": { "directory": "workers/admin/public", "binding": "ASSETS", "run_worker_first": true },
   "d1_databases": [
-    { "binding": "DB", "database_name": "portfolio", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "workers/migrations" }
+    { "binding": "DB", "database_name": "portfolio", "database_id": "6f35732f-fe19-472b-8b42-84dbf1f85e68", "migrations_dir": "workers/migrations" }
   ],
   // Access is enforced unless REQUIRE_ACCESS is "0" (local dev only, via .dev.vars).
   // ACCESS_TEAM_DOMAIN / ACCESS_AUD come from the Access application (see docs/setup.md).
