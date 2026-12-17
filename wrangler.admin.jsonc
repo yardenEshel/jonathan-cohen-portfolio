@@ -8,5 +8,8 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "portfolio", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "workers/migrations" }
   ],
+  // Access is enforced unless REQUIRE_ACCESS is "0" (local dev only, via .dev.vars).
+  // ACCESS_TEAM_DOMAIN / ACCESS_AUD come from the Access application (see docs/setup.md).
+  "vars": { "REQUIRE_ACCESS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "portfolio-media" }]
 }

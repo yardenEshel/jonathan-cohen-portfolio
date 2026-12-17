@@ -13,5 +13,8 @@
     "aws4fetch": "^1.0.20",
     "vitest": "~4.1.0",
     "wrangler": "^4.175.0"
+  },
+  "dependencies": {
+    "jose": "^6.3.1"
   }
 }

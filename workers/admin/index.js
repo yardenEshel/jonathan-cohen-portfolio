@@ -1,7 +1,9 @@
-// Admin dashboard API. In production the hostname sits behind Cloudflare Access (email one-time code)
-// and REQUIRE_ACCESS=1 makes the Worker refuse anything that didn't come through Access.
+// Admin dashboard API. In production the hostname sits behind Cloudflare Access (email one-time code).
+// REQUIRE_ACCESS=1 (the deployed default) makes the Worker verify the Access JWT on every request
+// and refuse to serve anything if Access isn't configured.
 import { deletePrefix, getSite, purgeStale, toPublic, usage } from "../shared/db.js";
 import { error, json } from "../shared/http.js";
+import { verifyAccessJwt } from "./access.js";
 import { presignPut } from "./r2presign.js";
 
 const PHOTO_EXT = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "dng"];
@@ -150,8 +152,15 @@ async function route(request, env, path) {
 
 export default {
   async fetch(request, env) {
-    if (env.REQUIRE_ACCESS === "1" && !request.headers.get("cf-access-jwt-assertion")) {
-      return error(401, "access_required", "Sign in through Cloudflare Access.");
+    if (env.REQUIRE_ACCESS !== "0") {
+      if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return error(500, "access_not_configured");
+      const token = request.headers.get("cf-access-jwt-assertion");
+      try {
+        if (!token) throw new Error("missing");
+        await verifyAccessJwt(token, { teamDomain: env.ACCESS_TEAM_DOMAIN, aud: env.ACCESS_AUD });
+      } catch {
+        return error(401, "access_required", "Sign in through Cloudflare Access.");
+      }
     }
     const url = new URL(request.url);
     if (url.pathname.startsWith("/api/admin/")) {

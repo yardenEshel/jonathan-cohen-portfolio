@@ -17,7 +17,7 @@ export default defineConfig({
   test: {
     projects: [
       project("site", "./wrangler.site.jsonc", ["tests/workers/{schema,site,job}.test.js"], { JOB_TOKEN: "test-job-token" }),
-      project("admin", "./wrangler.admin.jsonc", ["tests/workers/admin.test.js"]),
+      project("admin", "./wrangler.admin.jsonc", ["tests/workers/{admin,access}.test.js"], { REQUIRE_ACCESS: "0" }),
     ],
   },
 });

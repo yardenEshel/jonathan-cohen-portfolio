@@ -115,13 +115,11 @@ describe("admin API", () => {
   });
 
   it("REQUIRE_ACCESS rejects requests without access header", async () => {
-    const e = { ...env, REQUIRE_ACCESS: "1" };
+    const e = { ...env, REQUIRE_ACCESS: "1", ACCESS_TEAM_DOMAIN: "t.cloudflareaccess.com", ACCESS_AUD: "a" };
     const no = await worker.fetch(new Request("https://admin/api/admin/usage"), e);
     expect(no.status).toBe(401);
     const page = await worker.fetch(new Request("https://admin/"), e);
     expect(page.status).toBe(401);
-    const yes = await worker.fetch(new Request("https://admin/api/admin/usage", { headers: { "Cf-Access-Jwt-Assertion": "x.y.z" } }), e);
-    expect(yes.status).toBe(200);
   });
 
   it("presigned url used when R2 creds set", async () => {
