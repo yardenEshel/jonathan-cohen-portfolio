@@ -140,6 +140,22 @@ function statusOf(it) {
   return ["failed", "Failed"];
 }
 
+// Same clipping as the public gallery (js/gallery.js cropStyle), applied to the card thumbnail.
+function applyCrop(img, crop) {
+  if (!crop) return;
+  const pct = (n) => `${n * 100}%`;
+  img.classList.add("cropped");
+  Object.assign(img.style, { width: pct(1 / crop.w), height: pct(1 / crop.h), left: pct(-crop.x / crop.w), top: pct(-crop.y / crop.h) });
+}
+
+function largeImage(it) {
+  if (it.type === "photo" && it.photo) {
+    const w = it.photo.widths.find((x) => x >= 1600) || it.photo.widths.at(-1);
+    return `/${it.photo.base}/${w}.webp`;
+  }
+  return it.video ? `/${it.video.poster}` : null;
+}
+
 function thumbUrl(it) {
   if (it.status !== "ready") return null;
   if (it.type === "photo" && it.photo) return `/${it.photo.base}/${it.photo.widths[0]}.webp`;
@@ -169,7 +185,9 @@ function textField(it, name, placeholder) {
 function card(it) {
   const [cls, label] = statusOf(it);
   const src = thumbUrl(it);
-  const thumb = el("div", { class: "thumb" }, src ? el("img", { src, alt: "", loading: "lazy" }) : null,
+  const img = src ? el("img", { src, alt: "", loading: "lazy" }) : null;
+  if (img) applyCrop(img, it.crop);
+  const thumb = el("div", { class: "thumb" }, img,
     el("span", { class: "kind", text: it.type === "video" ? "Video" : "Photo" }));
   thumb.style.background = it.color || "#1a1a1a";
 
@@ -184,6 +202,12 @@ function card(it) {
       el("span", { class: `status ${cls}`, text: label }),
       el("label", { class: "toggle" }, visible, document.createTextNode("Show")),
       el("span", { class: "spacer" }),
+      it.status === "ready" ? el("button", {
+        class: "ghost feature", type: "button", text: "★", title: "Featured: show bigger in the gallery",
+        "aria-label": "Featured", "aria-pressed": String(!!it.featured),
+        onclick: async () => { await save(it, { featured: !it.featured }); renderItems(); },
+      }) : null,
+      it.status === "ready" ? el("button", { class: "ghost crop", type: "button", text: "Crop", onclick: () => openCrop(it) }) : null,
       it.status === "processing" && ageMs(it) > STUCK_MS
         ? el("button", { class: "ghost retry", type: "button", text: "Retry", onclick: () => retry(it) }) : null,
       el("button", { class: "ghost delete", type: "button", text: "Delete", onclick: () => confirmDelete(it) })));
@@ -249,6 +273,112 @@ function schedulePoll() {
   }
 }
 
+// ---------- crop tool ----------
+// The frame is kept in fractions of the full image {x, y, w, h}; `aspect` is a pixel shape (w/h) or null (free).
+const MIN_CROP = 0.05;
+const ASPECTS = { "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1, "4:5": 4 / 5, "9:16": 9 / 16 };
+const cropState = { item: null, f: null, aspect: null };
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function drawCrop() {
+  const { f } = cropState;
+  const img = $("#crop img");
+  const box = $("#crop .crop-box");
+  const W = img.clientWidth;
+  const H = img.clientHeight;
+  Object.assign(box.style, { left: `${f.x * W}px`, top: `${f.y * H}px`, width: `${f.w * W}px`, height: `${f.h * H}px` });
+}
+
+// Largest frame of pixel shape `a` that fits, centred on the current frame's centre.
+function fitAspect(a) {
+  const { item, f } = cropState;
+  const imgShape = item.width / item.height;
+  let w = 1;
+  let h = imgShape / a;
+  if (h > 1) { h = 1; w = a / imgShape; }
+  const cx = f.x + f.w / 2;
+  const cy = f.y + f.h / 2;
+  cropState.f = { x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h), w, h };
+}
+
+function setAspect(key) {
+  const { item } = cropState;
+  cropState.aspect = key === "free" ? null : key === "original" ? item.width / item.height : ASPECTS[key];
+  if (key === "original") cropState.f = { x: 0, y: 0, w: 1, h: 1 };
+  else if (cropState.aspect) fitAspect(cropState.aspect);
+  document.querySelectorAll("#crop [data-aspect]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.aspect === key)));
+  drawCrop();
+}
+
+function setupCropDrag() {
+  const box = $("#crop .crop-box");
+  let drag = null;
+  box.addEventListener("pointerdown", (e) => {
+    const img = $("#crop img");
+    drag = { corner: e.target.dataset.corner || null, x: e.clientX, y: e.clientY, f: { ...cropState.f }, W: img.clientWidth, H: img.clientHeight };
+    try { box.setPointerCapture(e.pointerId); } catch { /* synthetic events have no capture target */ }
+    e.preventDefault();
+  });
+  box.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = (e.clientX - drag.x) / drag.W;
+    const dy = (e.clientY - drag.y) / drag.H;
+    const o = drag.f;
+    if (!drag.corner) {
+      cropState.f = { ...o, x: clamp(o.x + dx, 0, 1 - o.w), y: clamp(o.y + dy, 0, 1 - o.h) };
+    } else {
+      // resize keeping the opposite corner fixed
+      const right = o.x + o.w;
+      const bottom = o.y + o.h;
+      const west = drag.corner.includes("w");
+      const north = drag.corner.includes("n");
+      let w = clamp(west ? o.w - dx : o.w + dx, MIN_CROP, west ? right : 1 - o.x);
+      let h = clamp(north ? o.h - dy : o.h + dy, MIN_CROP, north ? bottom : 1 - o.y);
+      if (cropState.aspect) {
+        const shape = cropState.item.width / cropState.item.height; // fraction ratio -> pixel ratio
+        h = (w * shape) / cropState.aspect;
+        const maxH = north ? bottom : 1 - o.y;
+        if (h > maxH) { h = maxH; w = (h * cropState.aspect) / shape; }
+        if (h < MIN_CROP) { h = MIN_CROP; w = (h * cropState.aspect) / shape; }
+      }
+      cropState.f = { x: west ? right - w : o.x, y: north ? bottom - h : o.y, w, h };
+    }
+    drawCrop();
+  });
+  const end = () => { drag = null; };
+  box.addEventListener("pointerup", end);
+  box.addEventListener("pointercancel", end);
+}
+
+function openCrop(it) {
+  const dlg = $("#crop");
+  cropState.item = it;
+  cropState.f = it.crop ? { ...it.crop } : { x: 0, y: 0, w: 1, h: 1 };
+  cropState.aspect = null;
+  document.querySelectorAll("#crop [data-aspect]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.aspect === "free")));
+  const img = $("img", dlg);
+  img.onload = () => drawCrop();
+  img.src = largeImage(it);
+  dlg.showModal();
+  if (img.complete) drawCrop();
+}
+
+function setupCropDialog() {
+  const dlg = $("#crop");
+  setupCropDrag();
+  document.querySelectorAll("#crop [data-aspect]").forEach((b) => b.addEventListener("click", () => setAspect(b.dataset.aspect)));
+  $(".reset", dlg).addEventListener("click", () => setAspect("original"));
+  $(".cancel", dlg).addEventListener("click", () => dlg.close());
+  $(".save", dlg).addEventListener("click", async () => {
+    const { item, f } = cropState;
+    const full = f.x < 0.001 && f.y < 0.001 && f.w > 0.999 && f.h > 0.999;
+    await save(item, { crop: full ? null : f });
+    dlg.close();
+    renderItems();
+  });
+  window.addEventListener("resize", () => dlg.open && drawCrop());
+}
+
 // ---------- site settings ----------
 let site = {};
 
@@ -288,4 +418,5 @@ function setupSiteForm() {
 // ---------- start ----------
 setupDrop();
 setupSiteForm();
+setupCropDialog();
 Promise.all([loadUsage(), refreshItems()]).then(loadSite).catch((e) => showUploadMsg(e.message));

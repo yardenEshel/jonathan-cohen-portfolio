@@ -24,7 +24,7 @@ const card = (id) => `document.querySelector('[data-id="${id}"]')`;
 let id;
 let ids = [];
 
-const failed = await run([
+let failed = await run([
   ["shows storage meter", async () => {
     await page.goto(ADMIN);
     await page.waitFor(`/of 9\\.5 GB used/.test(document.querySelector('#storage')?.textContent || '')`);
@@ -100,6 +100,66 @@ const failed = await run([
     assert(await page.ev(`!${card(id)}`), "item came back after reload");
   }],
 ]);
+
+// ---------- featured + crop (on an existing ready landscape photo) ----------
+const PHOTO = "p-2025-04-09-175331-photo";
+const adminItem = async () => (await (await fetch(`${ADMIN}/api/admin/items`)).json()).items.find((i) => i.id === PHOTO);
+const resetPhoto = () => fetch(`${ADMIN}/api/admin/items/${PHOTO}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ featured: false, crop: null }) });
+const openCrop = async () => {
+  await page.goto(ADMIN);
+  await page.waitFor(`!!${card(PHOTO)}`);
+  await page.ev(`${card(PHOTO)}.querySelector('.crop').click()`);
+  await page.waitFor(`document.querySelector('#crop[open] img')?.complete && document.querySelector('#crop .crop-box').getBoundingClientRect().width > 0`);
+};
+const saveCrop = async () => {
+  await page.ev(`document.querySelector('#crop .save').click()`);
+  await page.waitFor(`!document.querySelector('#crop[open]')`);
+  await sleep(800);
+};
+await resetPhoto();
+failed += await run([
+  ["feature toggle saves", async () => {
+    await page.goto(ADMIN);
+    await page.waitFor(`!!${card(PHOTO)}`);
+    await page.ev(`${card(PHOTO)}.querySelector('.feature').click()`);
+    await sleep(1000);
+    await page.goto(ADMIN);
+    await page.waitFor(`!!${card(PHOTO)}`);
+    assert(await page.ev(`${card(PHOTO)}.querySelector('.feature').getAttribute('aria-pressed') === 'true'`), "star not on after reload");
+    const { items } = await (await fetch(`${SITE}/api/media`)).json();
+    assert(items.find((i) => i.id === PHOTO).featured === true, "not featured in public API");
+  }],
+  ["crop 1:1 saves", async () => {
+    await openCrop();
+    await page.ev(`document.querySelector('#crop [data-aspect="1:1"]').click()`);
+    if (shots) await page.screenshot(join(shots, "crop-dialog.jpg"));
+    await saveCrop();
+    const it = await adminItem();
+    assert(it.crop, "no crop saved");
+    const shape = (it.crop.w * it.width) / (it.crop.h * it.height);
+    assert(Math.abs(shape - 1) < 0.01, `crop shape ${shape}`);
+  }],
+  ["crop drag moves frame", async () => {
+    const before = (await adminItem()).crop;
+    await openCrop();
+    await page.ev(`(() => {
+      const box = document.querySelector('#crop .crop-box'), r = box.getBoundingClientRect();
+      const at = (type, dx) => box.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2 }));
+      at('pointerdown', 0); at('pointermove', -60); at('pointermove', -120); at('pointerup', -120);
+    })()`);
+    await saveCrop();
+    const after = (await adminItem()).crop;
+    assert(after && Math.abs(after.x - before.x) > 0.02, `x unchanged: ${before.x} -> ${after?.x}`);
+    assert(Math.abs(after.w - before.w) < 0.001, "drag changed the size");
+  }],
+  ["reset clears crop", async () => {
+    await openCrop();
+    await page.ev(`document.querySelector('#crop .reset').click()`);
+    await saveCrop();
+    assert((await adminItem()).crop === null, "crop not cleared");
+  }],
+]);
+await resetPhoto();
 
 // clean up the second test upload
 for (const extra of ids.slice(1)) await fetch(`${ADMIN}/api/admin/items/${extra}`, { method: "DELETE" });

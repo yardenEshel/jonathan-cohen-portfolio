@@ -63,6 +63,29 @@
     <div class="row"><button class="no" type="button">Keep it</button><button class="yes danger" type="button">Delete</button></div>
   </dialog>
 
+  <dialog id="crop" aria-labelledby="crop-h">
+    <h2 id="crop-h">Crop</h2>
+    <p class="hint">Drag the frame to move it, drag a corner to resize. The original file is never changed.</p>
+    <div class="crop-stage">
+      <img alt="">
+      <div class="crop-box" tabindex="0" aria-label="Crop frame">
+        <span class="handle" data-corner="nw"></span><span class="handle" data-corner="ne"></span>
+        <span class="handle" data-corner="sw"></span><span class="handle" data-corner="se"></span>
+      </div>
+    </div>
+    <div class="aspects" role="group" aria-label="Shape">
+      <button type="button" class="ghost" data-aspect="free">Free</button>
+      <button type="button" class="ghost" data-aspect="original">Original</button>
+      <button type="button" class="ghost" data-aspect="16:9">16:9</button>
+      <button type="button" class="ghost" data-aspect="4:3">4:3</button>
+      <button type="button" class="ghost" data-aspect="1:1">1:1</button>
+      <button type="button" class="ghost" data-aspect="4:5">4:5</button>
+      <button type="button" class="ghost" data-aspect="9:16">9:16</button>
+    </div>
+    <div class="row"><button type="button" class="ghost reset">Reset</button><span class="spacer"></span>
+      <button type="button" class="ghost cancel">Cancel</button><button type="button" class="save">Save</button></div>
+  </dialog>
+
   <script src="admin.js"></script>
 </body>
 </html>

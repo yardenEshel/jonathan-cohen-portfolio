@@ -11,7 +11,7 @@ Originals are never served. Every photo or video becomes an **item** in the data
 
 There are two ways in, and both run the same engine (`tools/build_media.py`):
 
-- **Jonathan (normal path):** the admin dashboard. He drops files in, and they upload straight to R2. GitHub Actions runs `tools/encode_job.py`, and the item turns **Live**. He edits titles, order, visibility and About/Contact there. No developer is needed.
+- **Jonathan (normal path):** the admin dashboard. He drops files in, and they upload straight to R2. GitHub Actions runs `tools/encode_job.py`, and the item turns **Live**. He edits titles, order, visibility and About/Contact there. The ★ marks an item **Featured** (a taller row, most of its width); **Crop** sets a non-destructive frame `{x,y,w,h}` (fractions of the original, never re-encoded). No developer is needed.
 - **Developer (bulk or backfill):** `tools/encode_job.py --import <files>` from this machine, against the local or deployed site.
 
 Rules the engine applies:
