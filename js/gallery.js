@@ -21,15 +21,28 @@ function ratio(item) {
 }
 
 // Inline style that shows only the crop frame of a media element inside a clipping box.
-function cropStyle(item) {
-  const c = item.crop;
+function cropStyle(c) {
   if (!c) return "";
   const pct = (n) => `${+(n * 100).toFixed(4)}%`;
   return `position:absolute;max-width:none;max-height:none;width:${pct(1 / c.w)};height:${pct(1 / c.h)};left:${pct(-c.x / c.w)};top:${pct(-c.y / c.h)}`;
 }
 
 // CSS px the full (uncropped) image is drawn at when the visible frame is `w` px wide.
-const drawnWidth = (item, w) => Math.ceil(w / (item.crop ? item.crop.w : 1));
+const drawnWidth = (crop, w) => Math.ceil(w / (crop ? crop.w : 1));
+
+// The frame actually shown in a slot of shape `slot` (w/h): the item's own crop (or the full frame),
+// trimmed evenly on two sides to fit. Neighbours of a featured item are trimmed this way.
+function fitCrop(item, slot) {
+  const c = item.crop || { x: 0, y: 0, w: 1, h: 1 };
+  const shape = ratio(item);
+  if (Math.abs(slot - shape) / shape < 0.005) return item.crop || null;
+  if (slot < shape) {
+    const w = c.w * (slot / shape);
+    return { x: c.x + (c.w - w) / 2, y: c.y, w, h: c.h };
+  }
+  const h = c.h * (shape / slot);
+  return { x: c.x, y: c.y + (c.h - h) / 2, w: c.w, h };
+}
 
 // Photo URL for a given width + format (files written by tools/build_media.py).
 function photoUrl(item, w, ext) {
@@ -58,7 +71,8 @@ function targetRowHeight(width) {
 // Never puts a single item alone in a row unless there is only one item.
 const MAX_PER_ROW = 6;
 const MAX_PER_FEATURED_ROW = 3;
-const FEATURED_SHARE = 0.6; // a featured item should take at least this much of its row
+const FEATURED_SHARE = 0.65; // a featured item takes this much of its row; its neighbours are trimmed to fit
+const FEATURED_MAX_H = 1.3; // ... but its row is never taller than this times the featured target height
 // Breaking a featured-row rule costs this much: high enough that it only happens when the order
 // leaves no other choice (e.g. the first two items both featured), but finite, so a layout always exists.
 const RULE_BREAK = 1e6;
@@ -83,7 +97,10 @@ function justify(items, width) {
   // Cost of one row [i, j): squared log deviation from its target height (cramped rows count
   // double). Rows with a featured item aim taller, hold at most 3 items and only one featured item,
   // and are penalised when the featured item gets less than 60% of the width.
-  const rowCost = (i, j) => {
+  // Geometry of row [i, j): height and each tile's (unrounded) width. A plain row keeps every
+  // tile's shape. In a featured row the featured item gets FEATURED_SHARE of the width (row height
+  // capped), never trimmed itself; its neighbours split the rest and are trimmed to fit.
+  const geometry = (i, j) => {
     let featured = -1;
     let broken = 0;
     for (let k = i; k < j; k++) {
@@ -92,12 +109,31 @@ function justify(items, width) {
       else featured = k;
     }
     if (featured >= 0 && j - i > MAX_PER_FEATURED_ROW) broken++;
-    const h = rowHeight(i, j);
-    const dev = Math.log(h / (featured >= 0 ? target * featuredBoost : target));
-    let cost = dev * dev * (dev < 0 ? 2 : 1) + broken * RULE_BREAK;
-    if (featured >= 0) {
-      const share = (ratios[featured] * h) / width;
-      if (share < FEATURED_SHARE) cost += (FEATURED_SHARE - share) * 4;
+    const natural = rowHeight(i, j);
+    const plain = { featured, broken, h: natural, widths: ratios.slice(i, j).map((r) => r * natural) };
+    if (featured < 0 || (ratios[featured] * natural) / width >= FEATURED_SHARE) return plain;
+    const avail = width - GAP * (j - i - 1);
+    const h = Math.min((FEATURED_SHARE * avail) / ratios[featured], target * featuredBoost * FEATURED_MAX_H);
+    const fw = ratios[featured] * h;
+    let rest = 0;
+    for (let k = i; k < j; k++) if (k !== featured) rest += ratios[k];
+    const widths = [];
+    for (let k = i; k < j; k++) widths.push(k === featured ? fw : ((avail - fw) * ratios[k]) / rest);
+    return { featured, broken, h, widths };
+  };
+
+  const rowCost = (i, j) => {
+    const g = geometry(i, j);
+    const dev = Math.log(g.h / (g.featured >= 0 ? target * featuredBoost : target));
+    let cost = dev * dev * (dev < 0 ? 2 : 1) + g.broken * RULE_BREAK;
+    // trimming a neighbour costs by how far its shape is changed
+    for (let k = i; k < j; k++) {
+      const t = Math.log(g.widths[k - i] / g.h / ratios[k]);
+      cost += t * t;
+    }
+    if (g.featured >= 0) {
+      const share = g.widths[g.featured - i] / width;
+      if (share < FEATURED_SHARE - 0.05) cost += (FEATURED_SHARE - share) * 4;
     }
     return cost;
   };
@@ -121,12 +157,18 @@ function justify(items, width) {
 
   const boxes = [];
   rows.forEach(([i, j]) => {
-    const h = rowHeight(i, j);
+    const g = geometry(i, j);
+    const h = Math.round(g.h);
     const row = [];
-    for (let k = i; k < j; k++) row.push({ index: k, w: Math.floor(ratios[k] * h), h: Math.round(h) });
+    for (let k = i; k < j; k++) row.push({ index: k, w: Math.floor(g.widths[k - i]), h });
     // rounding leftovers go to the last tile so the row ends exactly at the edge
     const used = row.reduce((s, b) => s + b.w, 0) + GAP * (row.length - 1);
     row[row.length - 1].w += width - used;
+    // the frame each tile shows: the item's crop, trimmed if its box changed the shape
+    row.forEach((b) => {
+      b.crop = fitCrop(items[b.index], b.w / b.h);
+      b.trimmed = b.crop !== (items[b.index].crop || null);
+    });
     boxes.push(...row);
   });
   return boxes;
@@ -142,7 +184,7 @@ function caption(item) {
 }
 
 function photoTile(item, box, eager) {
-  const sizes = `${drawnWidth(item, box.w)}px`;
+  const sizes = `${drawnWidth(box.crop, box.w)}px`;
   const loading = eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
   const sources = FORMATS.map(
     (f) => `<source type="${f.type}" srcset="${esc(srcset(item, f.ext))}" sizes="${sizes}">`
@@ -152,15 +194,15 @@ function photoTile(item, box, eager) {
       ${sources}
       <img src="${esc(photoUrl(item, 1200, "jpg"))}" srcset="${esc(srcset(item, "jpg"))}" sizes="${sizes}"
            alt="${esc(item.title || "Aerial photo")}" ${loading} decoding="async" class="tile-media"
-           style="${cropStyle(item)}">
+           style="${cropStyle(box.crop)}">
     </picture>`;
 }
 
-function videoTile(item) {
+function videoTile(item, box) {
   const v = item.video;
   return `
     <video class="tile-media" muted loop playsinline preload="none" disablepictureinpicture
-           poster="${esc(v.posterSmall || v.poster)}" style="${cropStyle(item)}"></video>`;
+           poster="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}"></video>`;
 }
 
 // ---------- video playback (HLS adaptive or plain MP4) ----------
@@ -238,7 +280,7 @@ function slidesFor(items) {
   return items.map((item) => {
     const dpr = window.devicePixelRatio || 1;
     if (item.type === "video") {
-      const video = `<video class="lb-video" muted loop playsinline controls autoplay poster="${esc(item.video.poster)}" style="${cropStyle(item)}"></video>`;
+      const video = `<video class="lb-video" muted loop playsinline controls autoplay poster="${esc(item.video.poster)}" style="${cropStyle(item.crop)}"></video>`;
       const f = item.crop && frameSize(item);
       return {
         type: "html",
@@ -255,10 +297,10 @@ function slidesFor(items) {
     const thumbSrc = photoUrl(item, widths[0], "webp");
     if (item.crop) {
       const f = frameSize(item);
-      const src = photoUrl(item, pick(drawnWidth(item, f.w) * dpr), "webp");
+      const src = photoUrl(item, pick(drawnWidth(item.crop, f.w) * dpr), "webp");
       return {
         type: "html",
-        html: `<div class="crop-frame" style="width:${f.w}px;height:${f.h}px"><img src="${esc(src)}" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item)}"></div>`,
+        html: `<div class="crop-frame" style="width:${f.w}px;height:${f.h}px"><img src="${esc(src)}" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item.crop)}"></div>`,
         thumbSrc, caption: esc(item.title),
       };
     }
@@ -303,8 +345,8 @@ function render(items) {
   grid.innerHTML = items
     .map((item, i) => {
       const b = boxes[i];
-      const body = item.type === "video" ? videoTile(item) : photoTile(item, b, i < 3);
-      return `<figure class="tile${item.featured ? " is-featured" : ""}" data-index="${i}" data-id="${esc(item.id)}" tabindex="0" role="button"
+      const body = item.type === "video" ? videoTile(item, b) : photoTile(item, b, i < 3);
+      return `<figure class="tile${item.featured ? " is-featured" : ""}" data-index="${i}" data-id="${esc(item.id)}"${b.trimmed ? " data-trimmed" : ""} tabindex="0" role="button"
                 style="width:${b.w}px;height:${b.h}px;background-color:${/^#[0-9a-f]{3,8}$/i.test(item.color) ? item.color : "#1a1a1a"}">
                 ${body}${caption(item)}
               </figure>`;
@@ -339,7 +381,9 @@ function render(items) {
         const tile = grid.children[i];
         tile.style.width = `${b.w}px`;
         tile.style.height = `${b.h}px`;
-        tile.querySelectorAll("source, img").forEach((el) => el.setAttribute("sizes", `${drawnWidth(items[i], b.w)}px`));
+        tile.toggleAttribute("data-trimmed", b.trimmed);
+        tile.querySelector(".tile-media").setAttribute("style", cropStyle(b.crop));
+        tile.querySelectorAll("source, img").forEach((el) => el.setAttribute("sizes", `${drawnWidth(b.crop, b.w)}px`));
       });
     });
   }).observe(grid);

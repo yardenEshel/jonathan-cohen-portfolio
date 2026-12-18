@@ -110,6 +110,25 @@ const failed = await run([
     assert(t.w >= 0.55 * L.W, `featured tile only ${Math.round((t.w / L.W) * 100)}% of the row`);
     if (shots) await page.screenshot(join(shots, "featured.jpg"));
   }],
+  ["featured landscape beside landscapes takes most of the row", async () => {
+    const L = await layoutAfter([[LAND_B, { featured: true }]]);
+    assertRowsValid(L);
+    const row = rowOf(L, LAND_B);
+    const t = row.tiles.find((x) => x.id === LAND_B);
+    assert(t.w >= 0.6 * L.W, `featured tile only ${Math.round((t.w / L.W) * 100)}% of the row`);
+    // every tile's media fills its box, undistorted (trimmed neighbours show a centred slice)
+    const bad = await page.ev(`(() => { const out = [];
+      document.querySelectorAll('#gallery .tile').forEach((tile) => {
+        const m = tile.querySelector('img, video'), a = tile.getBoundingClientRect(), b = m.getBoundingClientRect();
+        const nat = m.tagName === 'IMG' ? m.naturalWidth / m.naturalHeight : null;
+        const covers = b.left <= a.left + 1 && b.right >= a.right - 1 && b.top <= a.top + 1 && b.bottom >= a.bottom - 1;
+        const centred = Math.abs((b.left + b.right) / 2 - (a.left + a.right) / 2) < 2 && Math.abs((b.top + b.bottom) / 2 - (a.top + a.bottom) / 2) < 2;
+        const shape = nat ? Math.abs(b.width / b.height - nat) / nat < 0.02 : true;
+        if (!covers || !shape || (tile.dataset.trimmed && !centred)) out.push(tile.dataset.id + (covers ? '' : ' gap') + (shape ? '' : ' distorted') + (centred ? '' : ' off-centre'));
+      }); return out; })()`);
+    assert(!bad.length, `media problems: ${bad.join(", ")}`);
+    if (shots) await page.screenshot(join(shots, "featured-trim.jpg"));
+  }],
   ["two adjacent featured items get separate rows", async () => {
     const L = await layoutAfter([[LAND_A, { featured: true }], [LAND_B, { featured: true }]]);
     assertRowsValid(L);
