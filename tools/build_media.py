@@ -50,9 +50,15 @@ def avg_color(path):
 
 
 def image_size(path):
+    """Size as displayed: EXIF orientations 5-8 (camera turned 90 degrees) swap width and height,
+    matching vipsthumbnail, which applies the rotation."""
     w = subprocess.check_output(["vipsheader", "-f", "width", str(path)], text=True).strip()
     h = subprocess.check_output(["vipsheader", "-f", "height", str(path)], text=True).strip()
-    return int(w), int(h)
+    try:
+        o = int(subprocess.check_output(["vipsheader", "-f", "orientation", str(path)], text=True, stderr=subprocess.DEVNULL).strip())
+    except (subprocess.CalledProcessError, ValueError):
+        o = 1
+    return (int(h), int(w)) if o in (5, 6, 7, 8) else (int(w), int(h))
 
 
 def build_photo(src, name=None, out_root=None):
