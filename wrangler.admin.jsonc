@@ -10,6 +10,6 @@
   ],
   // Access is enforced unless REQUIRE_ACCESS is "0" (local dev only, via .dev.vars).
   // ACCESS_TEAM_DOMAIN / ACCESS_AUD come from the Access application (see docs/setup.md).
-  "vars": { "REQUIRE_ACCESS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+  "vars": { "REQUIRE_ACCESS": "1", "ACCESS_TEAM_DOMAIN": "round-block-0041.cloudflareaccess.com", "ACCESS_AUD": "ed83f0784ed8926c7a7791cb8a4df234ef3e7eec720f351956609e6c6b32d733" },
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "portfolio-media" }]
 }
