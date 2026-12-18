@@ -1,7 +1,7 @@
 // Admin dashboard API. In production the hostname sits behind Cloudflare Access (email one-time code).
 // REQUIRE_ACCESS=1 (the deployed default) makes the Worker verify the Access JWT on every request
 // and refuse to serve anything if Access isn't configured.
-import { deletePrefix, getSite, purgeStale, toPublic, usage } from "../shared/db.js";
+import { cleanCrop, deletePrefix, getSite, purgeStale, toPublic, usage } from "../shared/db.js";
 import { error, json } from "../shared/http.js";
 import { serveMedia } from "../shared/media.js";
 import { verifyAccessJwt } from "./access.js";
@@ -22,7 +22,7 @@ function adminItem(r) {
   const pub = r.paths ? toPublic(r) : {};
   return {
     ...pub, id: r.id, type: r.type, slug: r.slug, title: r.title, location: r.location, width: r.width, height: r.height,
-    color: r.color, position: r.position, visible: !!r.visible, status: r.status, error: r.error,
+    color: r.color, position: r.position, visible: !!r.visible, featured: !!r.featured, crop: r.crop ? JSON.parse(r.crop) : null, status: r.status, error: r.error,
     bytes: r.bytes + r.raw_bytes, created_at: r.created_at,
   };
 }
@@ -102,6 +102,13 @@ async function patchItem(request, env, id) {
     if (typeof b[k] === "string") { sets.push(`${k} = ?`); vals.push(b[k].trim().slice(0, MAX_TEXT)); }
   }
   if (typeof b.visible === "boolean") { sets.push("visible = ?"); vals.push(b.visible ? 1 : 0); }
+  if (typeof b.featured === "boolean") { sets.push("featured = ?"); vals.push(b.featured ? 1 : 0); }
+  if ("crop" in b) {
+    const crop = b.crop === null ? null : cleanCrop(b.crop);
+    if (b.crop !== null && !crop) return error(400, "bad_crop", "That crop isn't valid. Try again or press Reset.");
+    sets.push("crop = ?");
+    vals.push(crop && JSON.stringify(crop));
+  }
   if (!sets.length) return error(400, "nothing_to_update");
   const res = await env.DB.prepare(`UPDATE items SET ${sets.join(", ")} WHERE id = ?`).bind(...vals, id).run();
   if (!res.meta.changes) return error(404, "not_found");

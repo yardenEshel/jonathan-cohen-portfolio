@@ -10,8 +10,20 @@ export function toPublic(row) {
     width: row.width,
     height: row.height,
     color: row.color,
+    featured: !!row.featured,
+    crop: row.crop ? JSON.parse(row.crop) : null,
     ...(row.type === "video" ? { video: paths.video } : { photo: paths.photo }),
   };
+}
+
+// A crop frame in fractions of the original: inside the frame and at least 5% each way. Returns null if invalid.
+export function cleanCrop(c) {
+  if (!c || typeof c !== "object") return null;
+  const v = ["x", "y", "w", "h"].map((k) => c[k]);
+  if (!v.every((n) => typeof n === "number" && Number.isFinite(n))) return null;
+  const [x, y, w, h] = v.map((n) => Math.round(n * 1e4) / 1e4);
+  if (x < 0 || y < 0 || w < 0.05 || h < 0.05 || x + w > 1 || y + h > 1) return null;
+  return { x, y, w, h };
 }
 
 export async function listPublic(env) {

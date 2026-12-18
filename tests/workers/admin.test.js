@@ -189,4 +189,30 @@ describe("admin API", () => {
     expect(bad.status).toBe(409);
     await bad.arrayBuffer();
   });
+
+  it("patch sets featured and crop", async () => {
+    await insertItem({ id: "p-fc", slug: "fc" });
+    const res = await api("items/p-fc", { method: "PATCH", body: { featured: true, crop: { x: 0.1, y: 0.2, w: 0.5, h: 0.6 } } });
+    expect(res.status).toBe(200);
+    await res.arrayBuffer();
+    const it = (await (await api("items")).json()).items.find((i) => i.id === "p-fc");
+    expect(it.featured).toBe(true);
+    expect(it.crop).toEqual({ x: 0.1, y: 0.2, w: 0.5, h: 0.6 });
+  });
+
+  it("patch crop null resets", async () => {
+    await insertItem({ id: "p-fr", slug: "fr", crop: JSON.stringify({ x: 0, y: 0, w: 0.5, h: 0.5 }) });
+    const res = await api("items/p-fr", { method: "PATCH", body: { crop: null } });
+    expect(res.status).toBe(200);
+    expect((await res.json()).crop).toBeNull();
+  });
+
+  it("patch rejects bad crop", async () => {
+    await insertItem({ id: "p-fb", slug: "fb" });
+    for (const crop of [{ x: 0.6, y: 0, w: 0.5, h: 1 }, { x: 0, y: 0, w: 0.01, h: 1 }, { x: -0.1, y: 0, w: 0.5, h: 1 }, { x: "a", y: 0, w: 0.5, h: 1 }, "0,0,1,1"]) {
+      const res = await api("items/p-fb", { method: "PATCH", body: { crop } });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe("bad_crop");
+    }
+  });
 });

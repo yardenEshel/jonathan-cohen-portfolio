@@ -21,6 +21,7 @@ describe("site worker", () => {
       paths: JSON.stringify({ video: { hls: "media/videos/clip/master.m3u8", poster: "media/videos/clip/poster-1600.webp", posterSmall: "media/videos/clip/poster-800.webp" } }) });
     expect(toPublic(row)).toEqual({
       id: "v-clip", type: "video", title: "Lagoon", location: "Krabi", width: 1466, height: 2156, color: "#123456",
+      featured: false, crop: null,
       video: { hls: "media/videos/clip/master.m3u8", poster: "media/videos/clip/poster-1600.webp", posterSmall: "media/videos/clip/poster-800.webp" },
     });
     const { items } = await (await SELF.fetch("https://x/api/media")).json();
@@ -62,5 +63,12 @@ describe("site worker", () => {
     await env.DB.prepare("INSERT INTO site (key, value) VALUES ('contact_email', 'j@example.com')").run();
     const res = await SELF.fetch("https://x/api/site");
     expect(await res.json()).toEqual({ contact_email: "j@example.com" });
+  });
+
+  it("public api exposes featured and crop", async () => {
+    const a = await insertItem({ id: "p-feat", slug: "feat", featured: 1, crop: JSON.stringify({ x: 0, y: 0.25, w: 1, h: 0.5 }) });
+    const b = await insertItem({ id: "p-plain", slug: "plain" });
+    expect(toPublic(a)).toMatchObject({ featured: true, crop: { x: 0, y: 0.25, w: 1, h: 0.5 } });
+    expect(toPublic(b)).toMatchObject({ featured: false, crop: null });
   });
 });
