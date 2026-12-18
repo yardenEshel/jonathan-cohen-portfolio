@@ -28,6 +28,10 @@ CONTENT_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/mp2t", 
                  ".avif": "image/avif", ".jpg": "image/jpeg"}
 
 
+# Cloudflare blocks urllib's default "Python-urllib/x.y" signature (403, error code 1010).
+USER_AGENT = "jonathan-cohen-encoder/1.0"
+
+
 class ApiError(RuntimeError):
     def __init__(self, status, message):
         super().__init__(message)
@@ -56,7 +60,7 @@ class Api:
     def call(self, method, path, body=None, data=None, ctype="application/json", raw=False, item=None):
         if body is not None:
             data = json.dumps(body).encode()
-        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": ctype}
+        headers = {"Authorization": f"Bearer {self.token}", "Content-Type": ctype, "User-Agent": USER_AGENT}
         if item:
             headers["X-Item-Id"] = item
         req = urllib.request.Request(self.base + urllib.parse.quote(path), data=data, method=method, headers=headers)
@@ -70,7 +74,7 @@ class Api:
         return json.loads(payload) if payload else None
 
     def download(self, path, dest):
-        req = urllib.request.Request(self.base + urllib.parse.quote(path), headers={"Authorization": f"Bearer {self.token}"})
+        req = urllib.request.Request(self.base + urllib.parse.quote(path), headers={"Authorization": f"Bearer {self.token}", "User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=600) as res, open(dest, "wb") as f:
             shutil.copyfileobj(res, f, 1 << 20)
 

@@ -43,6 +43,9 @@ class FakeJobApi:
             def _handle(self):
                 body = self._body()
                 api.requests.append((self.command, self.path, body, self.headers.get("authorization"), self.headers.get("x-item-id")))
+                # Cloudflare answers 403 "error code: 1010" to urllib's default User-Agent
+                if (self.headers.get("user-agent") or "").startswith("Python-urllib"):
+                    return self._send(403, {"error": "1010"})
                 if self.headers.get("authorization") != f"Bearer {TOKEN}":
                     return self._send(401, {"error": "unauthorized"})
                 p = self.path
