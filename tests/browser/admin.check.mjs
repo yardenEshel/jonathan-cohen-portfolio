@@ -133,6 +133,13 @@ failed += await run([
     await openCrop();
     await page.ev(`document.querySelector('#crop [data-aspect="1:1"]').click()`);
     if (shots) await page.screenshot(join(shots, "crop-dialog.jpg"));
+    // the frame is drawn over the visible picture: square on screen, and inside the picture
+    const g = await page.ev(`(() => { const i = document.querySelector('#crop img'), b = document.querySelector('#crop .crop-box').getBoundingClientRect();
+      const r = i.getBoundingClientRect(), shown = Math.min(r.width / i.naturalWidth, r.height / i.naturalHeight);
+      const pw = i.naturalWidth * shown, ph = i.naturalHeight * shown, pl = r.left + (r.width - pw) / 2, pt = r.top + (r.height - ph) / 2;
+      return { shape: b.width / b.height, inside: b.left >= pl - 1 && b.right <= pl + pw + 1 && b.top >= pt - 1 && b.bottom <= pt + ph + 1 }; })()`);
+    assert(Math.abs(g.shape - 1) < 0.02, `1:1 frame drawn ${g.shape.toFixed(3)} on screen`);
+    assert(g.inside, "frame drawn outside the picture");
     await saveCrop();
     const it = await adminItem();
     assert(it.crop, "no crop saved");

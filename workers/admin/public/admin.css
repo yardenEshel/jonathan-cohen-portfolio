@@ -68,8 +68,9 @@ dialog .row { justify-content: flex-end; margin-top: 16px; }
 
 #crop { max-width: min(92vw, 1100px); width: 100%; }
 #crop .spacer { flex: 1; }
-.crop-stage { position: relative; margin: 12px 0; user-select: none; touch-action: none; line-height: 0; }
-.crop-stage img { width: 100%; max-height: 62vh; object-fit: contain; display: block; }
+/* the stage shrinks to the picture (no letterbox), so frame fractions map 1:1 onto the visible image */
+.crop-stage { position: relative; width: fit-content; max-width: 100%; margin: 12px auto; user-select: none; touch-action: none; line-height: 0; }
+.crop-stage img { display: block; width: auto; height: auto; max-width: 100%; max-height: 62vh; }
 .crop-box { position: absolute; box-shadow: 0 0 0 9999px rgba(0,0,0,.6); outline: 2px solid var(--fg); cursor: move; }
 .crop-stage { overflow: hidden; }
 .handle { position: absolute; width: 18px; height: 18px; background: var(--fg); border-radius: 50%; }
