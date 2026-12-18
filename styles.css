@@ -84,3 +84,19 @@
   display: none !important;
   -webkit-appearance: none;
 }
+
+/* Cropped media: the element is scaled/offset inline (gallery.js cropStyle) inside a clipping box. */
+.crop-frame {
+  position: relative;
+  overflow: hidden;
+  margin: auto;
+}
+.crop-frame > img,
+.crop-frame > video {
+  display: block;
+  object-fit: cover;
+}
+.fancybox__slide.has-html .fancybox__content:has(.crop-frame) {
+  padding: 0;
+  background: transparent;
+}

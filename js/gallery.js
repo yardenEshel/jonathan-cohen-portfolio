@@ -14,9 +14,22 @@ const FORMATS = [
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
+// Display shape: the original shape, narrowed/widened by the admin's crop (if any).
 function ratio(item) {
-  return item.width / item.height;
+  const c = item.crop;
+  return c ? (item.width * c.w) / (item.height * c.h) : item.width / item.height;
 }
+
+// Inline style that shows only the crop frame of a media element inside a clipping box.
+function cropStyle(item) {
+  const c = item.crop;
+  if (!c) return "";
+  const pct = (n) => `${+(n * 100).toFixed(4)}%`;
+  return `position:absolute;max-width:none;width:${pct(1 / c.w)};height:${pct(1 / c.h)};left:${pct(-c.x / c.w)};top:${pct(-c.y / c.h)}`;
+}
+
+// CSS px the full (uncropped) image is drawn at when the visible frame is `w` px wide.
+const drawnWidth = (item, w) => Math.ceil(w / (item.crop ? item.crop.w : 1));
 
 // Photo URL for a given width + format (files written by tools/build_media.py).
 function photoUrl(item, w, ext) {
@@ -44,11 +57,15 @@ function targetRowHeight(width) {
 // so every row - including the last - spans the full width and rows stay even.
 // Never puts a single item alone in a row unless there is only one item.
 const MAX_PER_ROW = 6;
+const MAX_PER_FEATURED_ROW = 3;
+const FEATURED_SHARE = 0.6; // a featured item should take at least this much of its row
 
-function justify(ratios, width) {
-  const n = ratios.length;
+function justify(items, width) {
+  const n = items.length;
   if (!n) return [];
+  const ratios = items.map(ratio);
   const target = targetRowHeight(width);
+  const featuredBoost = width >= 640 ? 1.6 : 1.3;
   const rowHeight = (i, j) => {
     let sum = 0;
     for (let k = i; k < j; k++) sum += ratios[k];
@@ -56,19 +73,38 @@ function justify(ratios, width) {
   };
 
   if (n === 1) {
-    const h = Math.min(rowHeight(0, 1), target * 1.5);
+    const h = Math.min(rowHeight(0, 1), target * (items[0].featured ? featuredBoost : 1) * 1.5);
     return [{ index: 0, w: Math.floor(ratios[0] * h), h: Math.round(h) }];
   }
 
-  // best[j] = lowest cost to lay out items [0, j)
+  // Cost of one row [i, j): squared log deviation from its target height (cramped rows count
+  // double). Rows with a featured item aim taller, hold at most 3 items and only one featured item,
+  // and are penalised when the featured item gets less than 60% of the width.
+  const rowCost = (i, j) => {
+    let featured = -1;
+    for (let k = i; k < j; k++) {
+      if (!items[k].featured) continue;
+      if (featured >= 0) return Infinity;
+      featured = k;
+    }
+    if (featured >= 0 && j - i > MAX_PER_FEATURED_ROW) return Infinity;
+    const h = rowHeight(i, j);
+    const dev = Math.log(h / (featured >= 0 ? target * featuredBoost : target));
+    let cost = dev * dev * (dev < 0 ? 2 : 1);
+    if (featured >= 0) {
+      const share = (ratios[featured] * h) / width;
+      if (share < FEATURED_SHARE) cost += (FEATURED_SHARE - share) * 4;
+    }
+    return cost;
+  };
+
+  // best[j] = lowest cost to lay out items [0, j); every row has at least 2 items
   const best = new Array(n + 1).fill(Infinity);
   const cut = new Array(n + 1).fill(0);
   best[0] = 0;
   for (let j = 1; j <= n; j++) {
     for (let i = Math.max(0, j - MAX_PER_ROW); i <= j - 2; i++) {
-      // log deviation: 2x too tall costs the same as 2x too short; cramped rows count double
-      const dev = Math.log(rowHeight(i, j) / target);
-      const cost = best[i] + dev * dev * (dev < 0 ? 2 : 1);
+      const cost = best[i] + rowCost(i, j);
       if (cost < best[j]) {
         best[j] = cost;
         cut[j] = i;
@@ -92,8 +128,6 @@ function justify(ratios, width) {
   return boxes;
 }
 
-// ---------- markup ----------
-
 function caption(item) {
   if (!item.title) return "";
   return `
@@ -104,7 +138,7 @@ function caption(item) {
 }
 
 function photoTile(item, box, eager) {
-  const sizes = `${box.w}px`;
+  const sizes = `${drawnWidth(item, box.w)}px`;
   const loading = eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
   const sources = FORMATS.map(
     (f) => `<source type="${f.type}" srcset="${esc(srcset(item, f.ext))}" sizes="${sizes}">`
@@ -113,7 +147,8 @@ function photoTile(item, box, eager) {
     <picture>
       ${sources}
       <img src="${esc(photoUrl(item, 1200, "jpg"))}" srcset="${esc(srcset(item, "jpg"))}" sizes="${sizes}"
-           alt="${esc(item.title || "Aerial photo")}" ${loading} decoding="async" class="tile-media">
+           alt="${esc(item.title || "Aerial photo")}" ${loading} decoding="async" class="tile-media"
+           style="${cropStyle(item)}">
     </picture>`;
 }
 
@@ -121,7 +156,7 @@ function videoTile(item) {
   const v = item.video;
   return `
     <video class="tile-media" muted loop playsinline preload="none" disablepictureinpicture
-           poster="${esc(v.posterSmall || v.poster)}"></video>`;
+           poster="${esc(v.posterSmall || v.poster)}" style="${cropStyle(item)}"></video>`;
 }
 
 // ---------- video playback (HLS adaptive or plain MP4) ----------
@@ -188,12 +223,22 @@ function setupGridVideos(grid, items) {
 
 // ---------- lightbox ----------
 
+// Size of a cropped frame that fits the lightbox (leaves room for toolbar/caption).
+function frameSize(item) {
+  const r = ratio(item);
+  const w = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.86 * r);
+  return { w: Math.round(w), h: Math.round(w / r) };
+}
+
 function slidesFor(items) {
   return items.map((item) => {
+    const dpr = window.devicePixelRatio || 1;
     if (item.type === "video") {
+      const video = `<video class="lb-video" muted loop playsinline controls autoplay poster="${esc(item.video.poster)}" style="${cropStyle(item)}"></video>`;
+      const f = item.crop && frameSize(item);
       return {
         type: "html",
-        html: `<video class="lb-video" muted loop playsinline controls autoplay poster="${esc(item.video.poster)}"></video>`,
+        html: item.crop ? `<div class="crop-frame" style="width:${f.w}px;height:${f.h}px">${video}</div>` : video,
         caption: esc(item.title),
         thumbSrc: item.video.posterSmall || item.video.poster,
         itemRef: item,
@@ -201,10 +246,20 @@ function slidesFor(items) {
     }
     // Full-screen photo: smallest stored width that covers this screen at its pixel density
     // (original size only on very large / high-DPI screens).
-    const need = Math.max(window.innerWidth, window.innerHeight * ratio(item)) * (window.devicePixelRatio || 1);
     const widths = photoWidths(item);
-    const w = widths.find((x) => x >= need) || widths.at(-1);
-    return { src: photoUrl(item, w, "webp"), thumbSrc: photoUrl(item, widths[0], "webp"), caption: esc(item.title) };
+    const pick = (need) => widths.find((x) => x >= need) || widths.at(-1);
+    const thumbSrc = photoUrl(item, widths[0], "webp");
+    if (item.crop) {
+      const f = frameSize(item);
+      const src = photoUrl(item, pick(drawnWidth(item, f.w) * dpr), "webp");
+      return {
+        type: "html",
+        html: `<div class="crop-frame" style="width:${f.w}px;height:${f.h}px"><img src="${esc(src)}" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item)}"></div>`,
+        thumbSrc, caption: esc(item.title),
+      };
+    }
+    const need = Math.max(window.innerWidth, window.innerHeight * ratio(item)) * dpr;
+    return { src: photoUrl(item, pick(need), "webp"), thumbSrc, caption: esc(item.title) };
   });
 }
 
@@ -238,19 +293,14 @@ function openLightbox(items, startIndex, gridVideos) {
 
 function render(items) {
   const grid = document.getElementById("gallery");
-  const ratios = items.map(ratio);
-
-  const layout = () => {
-    const boxes = justify(ratios, grid.clientWidth);
-    return boxes;
-  };
+  const layout = () => justify(items, grid.clientWidth);
 
   const boxes = layout();
   grid.innerHTML = items
     .map((item, i) => {
       const b = boxes[i];
       const body = item.type === "video" ? videoTile(item) : photoTile(item, b, i < 3);
-      return `<figure class="tile" data-index="${i}" tabindex="0" role="button"
+      return `<figure class="tile${item.featured ? " is-featured" : ""}" data-index="${i}" data-id="${esc(item.id)}" tabindex="0" role="button"
                 style="width:${b.w}px;height:${b.h}px;background-color:${/^#[0-9a-f]{3,8}$/i.test(item.color) ? item.color : "#1a1a1a"}">
                 ${body}${caption(item)}
               </figure>`;
@@ -285,7 +335,7 @@ function render(items) {
         const tile = grid.children[i];
         tile.style.width = `${b.w}px`;
         tile.style.height = `${b.h}px`;
-        tile.querySelectorAll("source, img").forEach((el) => el.setAttribute("sizes", `${b.w}px`));
+        tile.querySelectorAll("source, img").forEach((el) => el.setAttribute("sizes", `${drawnWidth(items[i], b.w)}px`));
       });
     });
   }).observe(grid);

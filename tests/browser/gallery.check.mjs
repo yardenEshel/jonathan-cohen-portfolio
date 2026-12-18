@@ -4,8 +4,40 @@ import { join } from "node:path";
 import { assert, launch, run, sleep } from "./cdp.mjs";
 
 const SITE = "http://localhost:8787";
+const ADMIN = "http://admin.localhost:8787";
+const patch = (id, body) => fetch(`${ADMIN}/api/admin/items/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const LAND_A = "p-2025-04-09-175331-photo", LAND_B = "p-2025-04-09-175901-photo", PORTRAIT = "p-2025-04-03-144801-photo";
+const TEST_IDS = [LAND_A, LAND_B, PORTRAIT];
+async function resetTestItems() { for (const id of TEST_IDS) await patch(id, { featured: false, crop: null }); }
+
+// rows of tiles: [{ top, h, tiles: [{ id, w, h, left }] }], plus grid width
+const ROWS = `(() => {
+  const g = document.getElementById('gallery'), gl = g.getBoundingClientRect().left, rows = {};
+  g.querySelectorAll('.tile').forEach((t) => { const r = t.getBoundingClientRect();
+    (rows[Math.round(r.top + scrollY)] ||= []).push({ id: t.dataset.id, w: r.width, h: r.height, left: r.left - gl, right: r.right - gl }); });
+  return { W: g.clientWidth, rows: Object.values(rows).map((tiles) => ({ h: tiles[0].h, tiles })) };
+})()`;
+const rowOf = (layout, id) => layout.rows.find((r) => r.tiles.some((t) => t.id === id));
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+async function layoutAfter(changes, viewport) {
+  await resetTestItems();
+  for (const [id, body] of changes) await patch(id, body);
+  if (viewport) await page.send("Emulation.setDeviceMetricsOverride", viewport);
+  await page.goto(`${SITE}/`);
+  await page.waitFor(`document.querySelectorAll('#gallery .tile').length > 0`);
+  await sleep(1200);
+  return page.ev(ROWS);
+}
+function assertRowsValid(layout) {
+  for (const r of layout.rows) {
+    assert(r.tiles.length >= 2, `lone tile row: ${JSON.stringify(r.tiles.map((t) => t.id))}`);
+    assert(Math.abs(Math.max(...r.tiles.map((t) => t.right)) - layout.W) <= 2, "row doesn't end on the edge");
+  }
+}
 const shots = process.argv[2];
 const page = await launch({ width: 1440, height: 900 });
+await page.send("Network.enable");
+await page.send("Network.setCacheDisabled", { cacheDisabled: true }); // /api/media is cached 60 s
 
 const videos = `[...document.querySelectorAll('#gallery video')].map((v) => {
   const r = v.getBoundingClientRect();
@@ -65,6 +97,61 @@ const failed = await run([
     const w = await page.ev(`+document.querySelector('.fancybox__slide.is-selected img').currentSrc.match(/\\/(\\d+)\\.webp/)?.[1]`);
     assert(w >= 1200 && w <= 2400, `lightbox photo width ${w}`);
     await page.ev(`Fancybox.close()`);
+  }],
+  ["featured row is taller and the featured tile dominates", async () => {
+    const L = await layoutAfter([[LAND_A, { featured: true }]]);
+    assertRowsValid(L);
+    const row = rowOf(L, LAND_A);
+    const others = L.rows.filter((r) => r !== row).map((r) => r.h);
+    assert(row.h >= 1.4 * median(others), `featured row ${row.h} vs median ${median(others)}`);
+    const t = row.tiles.find((x) => x.id === LAND_A);
+    assert(t.w >= 0.55 * L.W, `featured tile only ${Math.round((t.w / L.W) * 100)}% of the row`);
+    if (shots) await page.screenshot(join(shots, "featured.jpg"));
+  }],
+  ["two adjacent featured items get separate rows", async () => {
+    const L = await layoutAfter([[LAND_A, { featured: true }], [LAND_B, { featured: true }]]);
+    assertRowsValid(L);
+    assert(rowOf(L, LAND_A) !== rowOf(L, LAND_B), "two featured items share a row");
+  }],
+  ["featured portrait row is valid", async () => {
+    const L = await layoutAfter([[PORTRAIT, { featured: true }]]);
+    assertRowsValid(L);
+    const row = rowOf(L, PORTRAIT);
+    const others = L.rows.filter((r) => r !== row).map((r) => r.h);
+    assert(row.h >= 1.3 * median(others), `featured portrait row not taller: ${row.h} vs ${median(others)}`);
+    assert(row.tiles.length <= 3, "featured row has more than 3 tiles");
+  }],
+  ["cropped tile has the crop's shape and shows the cropped area", async () => {
+    const L = await layoutAfter([[LAND_A, { crop: { x: 0.5, y: 0, w: 0.5, h: 1 } }]]);
+    assertRowsValid(L);
+    const t = rowOf(L, LAND_A).tiles.find((x) => x.id === LAND_A);
+    const want = (4032 * 0.5) / 2268;
+    assert(Math.abs(t.w / t.h - want) / want < 0.03, `tile shape ${t.w / t.h} vs ${want}`);
+    const off = await page.ev(`(() => { const tile = document.querySelector('[data-id="${LAND_A}"]'), img = tile.querySelector('img');
+      const a = tile.getBoundingClientRect(), b = img.getBoundingClientRect(); return { left: (b.left - a.left) / a.width, w: b.width / a.width }; })()`);
+    assert(Math.abs(off.left + 1) < 0.02 && Math.abs(off.w - 2) < 0.02, `image offset ${JSON.stringify(off)}`);
+  }],
+  ["cropped photo stays sharp", async () => {
+    await page.waitFor(`(() => { const i = document.querySelector('[data-id="${LAND_A}"] img'); return i.complete && i.currentSrc; })()`);
+    const r = await page.ev(`(() => { const i = document.querySelector('[data-id="${LAND_A}"] img');
+      return { src: +i.currentSrc.match(/\\/(\\d+)\\.\\w+$/)[1], shown: i.getBoundingClientRect().width * devicePixelRatio }; })()`);
+    assert(r.src >= r.shown * 0.95, `loaded ${r.src}px for ${Math.round(r.shown)}px`);
+  }],
+  ["lightbox shows the crop", async () => {
+    await page.ev(`document.querySelector('[data-id="${LAND_A}"]').click()`);
+    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .crop-frame')`, 10000);
+    await sleep(800);
+    const r = await page.ev(`(() => { const f = document.querySelector('.fancybox__slide.is-selected .crop-frame').getBoundingClientRect(); return f.width / f.height; })()`);
+    const want = (4032 * 0.5) / 2268;
+    assert(Math.abs(r - want) / want < 0.03, `lightbox frame shape ${r} vs ${want}`);
+    await page.ev(`Fancybox.close()`);
+  }],
+  ["phone viewport rows valid with a featured item", async () => {
+    const L = await layoutAfter([[LAND_A, { featured: true }]], { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    assertRowsValid(L);
+    if (shots) await page.screenshot(join(shots, "featured-phone.jpg"));
+    await page.send("Emulation.clearDeviceMetricsOverride");
+    await resetTestItems();
   }],
   ["no console errors", async () => {
     assert(page.errors.length === 0, page.errors.join(" | "));
