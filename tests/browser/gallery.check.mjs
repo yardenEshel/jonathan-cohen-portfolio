@@ -7,7 +7,9 @@ const SITE = "http://localhost:8787";
 const ADMIN = "http://admin.localhost:8787";
 const patch = (id, body) => fetch(`${ADMIN}/api/admin/items/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const LAND_A = "p-2025-04-09-175331-photo", LAND_B = "p-2025-04-09-175901-photo", PORTRAIT = "p-2025-04-03-144801-photo";
-const TEST_IDS = [LAND_A, LAND_B, PORTRAIT];
+const FIRST = "p-2025-04-03-142941-photo", SECOND = "v-2025-04-04-112242-video", LAND_C = "p-2025-05-07-104801-photo";
+const WIDE_VIDEO = "v-2025-04-04-131334-video";
+const TEST_IDS = [LAND_A, LAND_B, PORTRAIT, FIRST, SECOND, LAND_C, WIDE_VIDEO];
 async function resetTestItems() { for (const id of TEST_IDS) await patch(id, { featured: false, crop: null }); }
 
 // rows of tiles: [{ top, h, tiles: [{ id, w, h, left }] }], plus grid width
@@ -145,6 +147,28 @@ const failed = await run([
     const want = (4032 * 0.5) / 2268;
     assert(Math.abs(r - want) / want < 0.03, `lightbox frame shape ${r} vs ${want}`);
     await page.ev(`Fancybox.close()`);
+  }],
+  ["first two items featured: gallery doesn't collapse", async () => {
+    const L = await layoutAfter([[FIRST, { featured: true }], [SECOND, { featured: true }]]);
+    assertRowsValid(L);
+    assert(L.rows.length >= 3, `only ${L.rows.length} row(s)`);
+    assert(Math.min(...L.rows.map((r) => r.h)) >= 150, `a row is ${Math.round(Math.min(...L.rows.map((r) => r.h)))}px tall`);
+  }],
+  ["three featured in a row: gallery doesn't collapse", async () => {
+    const L = await layoutAfter([[LAND_A, { featured: true }], [LAND_B, { featured: true }], [LAND_C, { featured: true }]]);
+    assertRowsValid(L);
+    assert(L.rows.length >= 3, `only ${L.rows.length} row(s)`);
+    assert(Math.min(...L.rows.map((r) => r.h)) >= 150, `a row is ${Math.round(Math.min(...L.rows.map((r) => r.h)))}px tall`);
+  }],
+  ["lightbox cropped video shows the cropped area", async () => {
+    await layoutAfter([[WIDE_VIDEO, { crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } }]]);
+    await page.ev(`document.querySelector('[data-id="${WIDE_VIDEO}"]').click()`);
+    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .crop-frame video')`, 10000);
+    await sleep(800);
+    const r = await page.ev(`(() => { const f = document.querySelector('.fancybox__slide.is-selected .crop-frame'), v = f.querySelector('video');
+      const a = f.getBoundingClientRect(), b = v.getBoundingClientRect(); return { h: b.height / a.height, w: b.width / a.width, top: (b.top - a.top) / a.height }; })()`);
+    await page.ev(`Fancybox.close()`);
+    assert(Math.abs(r.h - 2) < 0.03 && Math.abs(r.w - 2) < 0.03 && Math.abs(r.top + 0.5) < 0.03, `video box ${JSON.stringify(r)}`);
   }],
   ["phone viewport rows valid with a featured item", async () => {
     const L = await layoutAfter([[LAND_A, { featured: true }]], { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });

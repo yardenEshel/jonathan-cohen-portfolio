@@ -103,12 +103,14 @@ let failed = await run([
 
 // ---------- featured + crop (on an existing ready landscape photo) ----------
 const PHOTO = "p-2025-04-09-175331-photo";
-const adminItem = async () => (await (await fetch(`${ADMIN}/api/admin/items`)).json()).items.find((i) => i.id === PHOTO);
-const resetPhoto = () => fetch(`${ADMIN}/api/admin/items/${PHOTO}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ featured: false, crop: null }) });
-const openCrop = async () => {
+const PORTRAIT = "p-2025-04-03-144801-photo";
+const adminItem = async (id = PHOTO) => (await (await fetch(`${ADMIN}/api/admin/items`)).json()).items.find((i) => i.id === id);
+const resetOne = (id) => fetch(`${ADMIN}/api/admin/items/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ featured: false, crop: null }) });
+const resetPhoto = async () => { await resetOne(PHOTO); await resetOne(PORTRAIT); };
+const openCrop = async (id = PHOTO) => {
   await page.goto(ADMIN);
-  await page.waitFor(`!!${card(PHOTO)}`);
-  await page.ev(`${card(PHOTO)}.querySelector('.crop').click()`);
+  await page.waitFor(`!!${card(id)}`);
+  await page.ev(`${card(id)}.querySelector('.crop').click()`);
   await page.waitFor(`document.querySelector('#crop[open] img')?.complete && document.querySelector('#crop .crop-box').getBoundingClientRect().width > 0`);
 };
 const saveCrop = async () => {
@@ -158,6 +160,31 @@ failed += await run([
     const after = (await adminItem()).crop;
     assert(after && Math.abs(after.x - before.x) > 0.02, `x unchanged: ${before.x} -> ${after?.x}`);
     assert(Math.abs(after.w - before.w) < 0.001, "drag changed the size");
+  }],
+  ["aspect lock never leaves the picture", async () => {
+    await openCrop(PORTRAIT);
+    await page.ev(`document.querySelector('#crop [data-aspect="16:9"]').click()`);
+    await page.ev(`(() => {
+      const box = document.querySelector('#crop .crop-box'), h = box.querySelector('[data-corner="nw"]'), r = h.getBoundingClientRect();
+      const ev = (el, type, d) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: r.left + d, clientY: r.top + d }));
+      ev(h, 'pointerdown', 0); ev(box, 'pointermove', 400); ev(box, 'pointermove', 3000); ev(box, 'pointerup', 3000);
+    })()`);
+    await saveCrop();
+    const c = (await adminItem(PORTRAIT)).crop;
+    assert(c, "crop was not saved");
+    assert(c.x >= 0 && c.y >= 0 && c.x + c.w <= 1 + 1e-9 && c.y + c.h <= 1 + 1e-9, `frame off the picture: ${JSON.stringify(c)}`);
+  }],
+  ["a failed crop save keeps the dialog open and says so", async () => {
+    await openCrop();
+    await page.failRequests(`*/api/admin/items/${PHOTO}`);
+    await page.ev(`document.querySelector('#crop [data-aspect="1:1"]').click()`);
+    await page.ev(`document.querySelector('#crop .save').click()`);
+    await sleep(1000);
+    await page.stopFailing();
+    const st = await page.ev(`({ open: !!document.querySelector('#crop[open]'), msg: document.querySelector('#crop .crop-error')?.textContent || '' })`);
+    assert(st.open, "dialog closed after a failed save");
+    assert(st.msg.trim().length > 0, "no error message shown");
+    await page.ev(`document.querySelector('#crop .cancel').click()`);
   }],
   ["reset clears crop", async () => {
     await openCrop();

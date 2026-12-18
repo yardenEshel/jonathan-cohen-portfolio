@@ -25,7 +25,7 @@ function cropStyle(item) {
   const c = item.crop;
   if (!c) return "";
   const pct = (n) => `${+(n * 100).toFixed(4)}%`;
-  return `position:absolute;max-width:none;width:${pct(1 / c.w)};height:${pct(1 / c.h)};left:${pct(-c.x / c.w)};top:${pct(-c.y / c.h)}`;
+  return `position:absolute;max-width:none;max-height:none;width:${pct(1 / c.w)};height:${pct(1 / c.h)};left:${pct(-c.x / c.w)};top:${pct(-c.y / c.h)}`;
 }
 
 // CSS px the full (uncropped) image is drawn at when the visible frame is `w` px wide.
@@ -59,6 +59,9 @@ function targetRowHeight(width) {
 const MAX_PER_ROW = 6;
 const MAX_PER_FEATURED_ROW = 3;
 const FEATURED_SHARE = 0.6; // a featured item should take at least this much of its row
+// Breaking a featured-row rule costs this much: high enough that it only happens when the order
+// leaves no other choice (e.g. the first two items both featured), but finite, so a layout always exists.
+const RULE_BREAK = 1e6;
 
 function justify(items, width) {
   const n = items.length;
@@ -82,15 +85,16 @@ function justify(items, width) {
   // and are penalised when the featured item gets less than 60% of the width.
   const rowCost = (i, j) => {
     let featured = -1;
+    let broken = 0;
     for (let k = i; k < j; k++) {
       if (!items[k].featured) continue;
-      if (featured >= 0) return Infinity;
-      featured = k;
+      if (featured >= 0) broken++;
+      else featured = k;
     }
-    if (featured >= 0 && j - i > MAX_PER_FEATURED_ROW) return Infinity;
+    if (featured >= 0 && j - i > MAX_PER_FEATURED_ROW) broken++;
     const h = rowHeight(i, j);
     const dev = Math.log(h / (featured >= 0 ? target * featuredBoost : target));
-    let cost = dev * dev * (dev < 0 ? 2 : 1);
+    let cost = dev * dev * (dev < 0 ? 2 : 1) + broken * RULE_BREAK;
     if (featured >= 0) {
       const share = (ratios[featured] * h) / width;
       if (share < FEATURED_SHARE) cost += (FEATURED_SHARE - share) * 4;

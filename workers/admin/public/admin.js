@@ -163,12 +163,16 @@ function thumbUrl(it) {
   return null;
 }
 
+// Returns null on success, or a plain message saying why the change wasn't saved.
 async function save(it, patch, input) {
   try {
     Object.assign(it, await call(`items/${encodeURIComponent(it.id)}`, { method: "PATCH", body: patch }));
     if (input) input.setCustomValidity("");
+    return null;
   } catch (e) {
-    if (input) { input.setCustomValidity(e.message); input.reportValidity(); }
+    const msg = e.code ? e.message : "Couldn't save. Check your connection and try again.";
+    if (input) { input.setCustomValidity(msg); input.reportValidity(); }
+    return msg;
   }
 }
 
@@ -205,7 +209,11 @@ function card(it) {
       it.status === "ready" ? el("button", {
         class: "ghost feature", type: "button", text: "★", title: "Featured: show bigger in the gallery",
         "aria-label": "Featured", "aria-pressed": String(!!it.featured),
-        onclick: async () => { await save(it, { featured: !it.featured }); renderItems(); },
+        onclick: async () => {
+          const err = await save(it, { featured: !it.featured });
+          renderItems();
+          if (err) showUploadMsg(err);
+        },
       }) : null,
       it.status === "ready" ? el("button", { class: "ghost crop", type: "button", text: "Crop", onclick: () => openCrop(it) }) : null,
       it.status === "processing" && ageMs(it) > STUCK_MS
@@ -355,6 +363,7 @@ function openCrop(it) {
   cropState.item = it;
   cropState.f = it.crop ? { ...it.crop } : { x: 0, y: 0, w: 1, h: 1 };
   cropState.aspect = null;
+  $(".crop-error", dlg).textContent = "";
   document.querySelectorAll("#crop [data-aspect]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.aspect === "free")));
   const img = $("img", dlg);
   img.onload = () => drawCrop();
@@ -372,7 +381,9 @@ function setupCropDialog() {
   $(".save", dlg).addEventListener("click", async () => {
     const { item, f } = cropState;
     const full = f.x < 0.001 && f.y < 0.001 && f.w > 0.999 && f.h > 0.999;
-    await save(item, { crop: full ? null : f });
+    const err = await save(item, { crop: full ? null : f });
+    $(".crop-error", dlg).textContent = err || "";
+    if (err) return; // keep the dialog open so the frame isn't lost
     dlg.close();
     renderItems();
   });
