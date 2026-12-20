@@ -75,7 +75,10 @@ function attachVideo(video, item, { grid = true } = {}) {
   if (v.hls && window.Hls && Hls.isSupported()) {
     const hls = new Hls({
       capLevelToPlayerSize: true,
-      startLevel: -1,
+      // Play the lowest rendition's first segment instead of discarding it as a speed test;
+      // ABR steps up once frames are showing. Avoids a long blank start on phone connections.
+      startLevel: 0,
+      testBandwidth: false,
       maxBufferLength: grid ? 8 : 30, // grid loops buffer less to save data
     });
     hls.loadSource(v.hls);
@@ -114,18 +117,8 @@ function setupGridVideos(grid, items) {
   const videos = [...grid.querySelectorAll("video")];
   const itemOf = (el) => items[Number(el.closest(".tile").dataset.index)];
 
-  // Load when within ~1 screen of view.
-  const loader = new IntersectionObserver(
-    (entries) =>
-      entries.forEach(({ isIntersecting, target }) => {
-        if (!isIntersecting || document.body.classList.contains("lb-open")) return;
-        attachVideo(target, itemOf(target));
-        loader.unobserve(target);
-      }),
-    { rootMargin: "100% 0px" }
-  );
-
-  // Play only while crossing the middle band (central 30%) of the screen.
+  // Load + play only while crossing the middle band (central 30%) of the screen; no preloading,
+  // so off-screen clips never compete with the one being watched on a phone connection.
   const player = new IntersectionObserver(
     (entries) =>
       entries.forEach(({ isIntersecting, target }) => {
@@ -138,10 +131,7 @@ function setupGridVideos(grid, items) {
     { rootMargin: "-35% 0px -35% 0px", threshold: 0 }
   );
 
-  videos.forEach((v) => {
-    loader.observe(v);
-    player.observe(v);
-  });
+  videos.forEach((v) => player.observe(v));
   return videos;
 }
 

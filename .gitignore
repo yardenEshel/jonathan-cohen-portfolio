@@ -11,3 +11,4 @@ node_modules/
 .superpowers/
 .prod.vars
 .backfill/
+.resegment/

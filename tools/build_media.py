@@ -111,6 +111,16 @@ def ladder_for(width, height):
     return [(short, top_cap)] + [(s, kb) for s, kb in VIDEO_LADDER if s < short * 0.9]
 
 
+def lowest_first(master):
+    """List the lowest-bandwidth rendition first. Native HLS (iPhone Safari) starts with the first
+    entry, so a phone shows frames after one small segment instead of the full-resolution one."""
+    lines = master.read_text().splitlines()
+    head = [l for l in lines if l.startswith("#") and not l.startswith("#EXT-X-STREAM-INF")]
+    variants = [(lines[i], lines[i + 1]) for i, l in enumerate(lines) if l.startswith("#EXT-X-STREAM-INF")]
+    variants.sort(key=lambda v: int(re.search(r"[:,]BANDWIDTH=(\d+)", v[0]).group(1)))
+    master.write_text("\n".join(head + [x for v in variants for x in (*v, "")]) + "\n")
+
+
 def build_video(src, name=None, out_root=None):
     name = name or slug(src)
     out_root = out_root or OUT
@@ -136,13 +146,14 @@ def build_video(src, name=None, out_root=None):
                     f"-profile:v:{i}", "high", f"-pix_fmt:v:{i}", "yuv420p"]
         cmd += ["-an", "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0",
                 "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
-                "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "vod",
+                "-f", "hls", "-hls_time", "2", "-hls_playlist_type", "vod",
                 "-hls_flags", "independent_segments", "-hls_segment_type", "mpegts",
                 "-hls_segment_filename", str(out / "%v" / "seg_%03d.ts"),
                 "-master_pl_name", "master.m3u8",
                 "-var_stream_map", " ".join(f"v:{i},name:{s}p" for i, (s, _) in enumerate(rungs)),
                 str(out / "%v" / "index.m3u8")]
         run(cmd)
+        lowest_first(out / "master.m3u8")
 
     with tempfile.TemporaryDirectory() as tmp:
         poster = Path(tmp) / "first-frame.png"
