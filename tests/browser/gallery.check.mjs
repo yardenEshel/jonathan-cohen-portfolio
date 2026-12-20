@@ -5,7 +5,13 @@ import { assert, launch, run, sleep } from "./cdp.mjs";
 
 const SITE = "http://localhost:8787";
 const ADMIN = "http://admin.localhost:8787";
-const patch = (id, body) => fetch(`${ADMIN}/api/admin/items/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+// Keep test edits in the browser response fixture. The site database stays untouched.
+const fixture = await (await fetch(`${SITE}/api/media`)).json();
+const patch = async (id, body) => {
+  const item = fixture.items.find((i) => i.id === id);
+  if (!item) throw new Error("Missing fixture item: " + id);
+  Object.assign(item, body);
+};
 const LAND_A = "p-2025-04-09-175331-photo", LAND_B = "p-2025-04-09-175901-photo", PORTRAIT = "p-2025-04-03-144801-photo";
 const FIRST = "p-2025-04-03-142941-photo", SECOND = "v-2025-04-04-112242-video", LAND_C = "p-2025-05-07-104801-photo";
 const WIDE_VIDEO = "v-2025-04-04-131334-video";
@@ -38,6 +44,12 @@ function assertRowsValid(layout) {
 }
 const shots = process.argv[2];
 const page = await launch({ width: 1440, height: 900 });
+await page.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/media" }] });
+page.on("Fetch.requestPaused", (p) => page.send("Fetch.fulfillRequest", {
+  requestId: p.requestId, responseCode: 200,
+  responseHeaders: [{ name: "content-type", value: "application/json" }],
+  body: Buffer.from(JSON.stringify(fixture)).toString("base64"),
+}));
 await page.send("Network.enable");
 await page.send("Network.setCacheDisabled", { cacheDisabled: true }); // /api/media is cached 60 s
 
@@ -95,8 +107,8 @@ const failed = await run([
   }],
   ["lightbox photo loads a width matched to the screen", async () => {
     await page.ev(`[...document.querySelectorAll('#gallery .tile')].find((t) => t.querySelector('img') && !t.querySelector('video')).click()`);
-    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected img')?.complete`, 10000);
-    const w = await page.ev(`+document.querySelector('.fancybox__slide.is-selected img').currentSrc.match(/\\/(\\d+)\\.webp/)?.[1]`);
+    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .lb-photo')?.complete && !!document.querySelector('.fancybox__slide.is-selected .lb-photo')?.src`, 10000);
+    const w = await page.ev(`+document.querySelector('.fancybox__slide.is-selected .lb-photo').currentSrc.match(/\\/(\\d+)\\.\\w+/)?.[1]`);
     assert(w >= 1200 && w <= 2400, `lightbox photo width ${w}`);
     await page.ev(`Fancybox.close()`);
   }],
@@ -119,7 +131,7 @@ const failed = await run([
     // every tile's media fills its box, undistorted (trimmed neighbours show a centred slice)
     const bad = await page.ev(`(() => { const out = [];
       document.querySelectorAll('#gallery .tile').forEach((tile) => {
-        const m = tile.querySelector('img, video'), a = tile.getBoundingClientRect(), b = m.getBoundingClientRect();
+        const m = tile.querySelector('.tile-media'), a = tile.getBoundingClientRect(), b = m.getBoundingClientRect();
         const nat = m.tagName === 'IMG' ? m.naturalWidth / m.naturalHeight : null;
         const covers = b.left <= a.left + 1 && b.right >= a.right - 1 && b.top <= a.top + 1 && b.bottom >= a.bottom - 1;
         const centred = Math.abs((b.left + b.right) / 2 - (a.left + a.right) / 2) < 2 && Math.abs((b.top + b.bottom) / 2 - (a.top + a.bottom) / 2) < 2;

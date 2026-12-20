@@ -2,7 +2,6 @@
 // which lists ready + visible items in the order set in the admin). Media paths are served from /media/*.
 const MEDIA_URL = "/api/media";
 
-const GAP = 12; // px between tiles (matches CSS)
 const FORMATS = [
   { ext: "avif", type: "image/avif" },
   { ext: "webp", type: "image/webp" },
@@ -14,35 +13,7 @@ const FORMATS = [
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-// Display shape: the original shape, narrowed/widened by the admin's crop (if any).
-function ratio(item) {
-  const c = item.crop;
-  return c ? (item.width * c.w) / (item.height * c.h) : item.width / item.height;
-}
-
-// Inline style that shows only the crop frame of a media element inside a clipping box.
-function cropStyle(c) {
-  if (!c) return "";
-  const pct = (n) => `${+(n * 100).toFixed(4)}%`;
-  return `position:absolute;max-width:none;max-height:none;width:${pct(1 / c.w)};height:${pct(1 / c.h)};left:${pct(-c.x / c.w)};top:${pct(-c.y / c.h)}`;
-}
-
-// CSS px the full (uncropped) image is drawn at when the visible frame is `w` px wide.
-const drawnWidth = (crop, w) => Math.ceil(w / (crop ? crop.w : 1));
-
-// The frame actually shown in a slot of shape `slot` (w/h): the item's own crop (or the full frame),
-// trimmed evenly on two sides to fit. Neighbours of a featured item are trimmed this way.
-function fitCrop(item, slot) {
-  const c = item.crop || { x: 0, y: 0, w: 1, h: 1 };
-  const shape = ratio(item);
-  if (Math.abs(slot - shape) / shape < 0.005) return item.crop || null;
-  if (slot < shape) {
-    const w = c.w * (slot / shape);
-    return { x: c.x + (c.w - w) / 2, y: c.y, w, h: c.h };
-  }
-  const h = c.h * (shape / slot);
-  return { x: c.x, y: c.y + (c.h - h) / 2, w: c.w, h };
-}
+const { ratio, cropStyle, drawnWidth, fitCrop, justify } = GalleryLayout;
 
 // Photo URL for a given width + format (files written by tools/build_media.py).
 function photoUrl(item, w, ext) {
@@ -58,121 +29,6 @@ function srcset(item, ext) {
 }
 
 // ---------- justified layout ----------
-
-// Target row height: ~3 landscape items per row on desktop, ~2 on tablet.
-function targetRowHeight(width) {
-  if (width >= 1024) return width / 4.2;
-  if (width >= 640) return width / 3;
-  return width / 2.6;
-}
-
-// Picks all row breaks at once (smallest total deviation from the target height),
-// so every row - including the last - spans the full width and rows stay even.
-// Never puts a single item alone in a row unless there is only one item.
-const MAX_PER_ROW = 6;
-const MAX_PER_FEATURED_ROW = 3;
-const FEATURED_SHARE = 0.65; // a featured item takes this much of its row; its neighbours are trimmed to fit
-const FEATURED_MAX_H = 1.3; // ... but its row is never taller than this times the featured target height
-// Breaking a featured-row rule costs this much: high enough that it only happens when the order
-// leaves no other choice (e.g. the first two items both featured), but finite, so a layout always exists.
-const RULE_BREAK = 1e6;
-
-function justify(items, width) {
-  const n = items.length;
-  if (!n) return [];
-  const ratios = items.map(ratio);
-  const target = targetRowHeight(width);
-  const featuredBoost = width >= 640 ? 1.6 : 1.3;
-  const rowHeight = (i, j) => {
-    let sum = 0;
-    for (let k = i; k < j; k++) sum += ratios[k];
-    return (width - GAP * (j - i - 1)) / sum;
-  };
-
-  if (n === 1) {
-    const h = Math.min(rowHeight(0, 1), target * (items[0].featured ? featuredBoost : 1) * 1.5);
-    return [{ index: 0, w: Math.floor(ratios[0] * h), h: Math.round(h) }];
-  }
-
-  // Cost of one row [i, j): squared log deviation from its target height (cramped rows count
-  // double). Rows with a featured item aim taller, hold at most 3 items and only one featured item,
-  // and are penalised when the featured item gets less than 60% of the width.
-  // Geometry of row [i, j): height and each tile's (unrounded) width. A plain row keeps every
-  // tile's shape. In a featured row the featured item gets FEATURED_SHARE of the width (row height
-  // capped), never trimmed itself; its neighbours split the rest and are trimmed to fit.
-  const geometry = (i, j) => {
-    let featured = -1;
-    let broken = 0;
-    for (let k = i; k < j; k++) {
-      if (!items[k].featured) continue;
-      if (featured >= 0) broken++;
-      else featured = k;
-    }
-    if (featured >= 0 && j - i > MAX_PER_FEATURED_ROW) broken++;
-    const natural = rowHeight(i, j);
-    const plain = { featured, broken, h: natural, widths: ratios.slice(i, j).map((r) => r * natural) };
-    if (featured < 0 || (ratios[featured] * natural) / width >= FEATURED_SHARE) return plain;
-    const avail = width - GAP * (j - i - 1);
-    const h = Math.min((FEATURED_SHARE * avail) / ratios[featured], target * featuredBoost * FEATURED_MAX_H);
-    const fw = ratios[featured] * h;
-    let rest = 0;
-    for (let k = i; k < j; k++) if (k !== featured) rest += ratios[k];
-    const widths = [];
-    for (let k = i; k < j; k++) widths.push(k === featured ? fw : ((avail - fw) * ratios[k]) / rest);
-    return { featured, broken, h, widths };
-  };
-
-  const rowCost = (i, j) => {
-    const g = geometry(i, j);
-    const dev = Math.log(g.h / (g.featured >= 0 ? target * featuredBoost : target));
-    let cost = dev * dev * (dev < 0 ? 2 : 1) + g.broken * RULE_BREAK;
-    // trimming a neighbour costs by how far its shape is changed
-    for (let k = i; k < j; k++) {
-      const t = Math.log(g.widths[k - i] / g.h / ratios[k]);
-      cost += t * t;
-    }
-    if (g.featured >= 0) {
-      const share = g.widths[g.featured - i] / width;
-      if (share < FEATURED_SHARE - 0.05) cost += (FEATURED_SHARE - share) * 4;
-    }
-    return cost;
-  };
-
-  // best[j] = lowest cost to lay out items [0, j); every row has at least 2 items
-  const best = new Array(n + 1).fill(Infinity);
-  const cut = new Array(n + 1).fill(0);
-  best[0] = 0;
-  for (let j = 1; j <= n; j++) {
-    for (let i = Math.max(0, j - MAX_PER_ROW); i <= j - 2; i++) {
-      const cost = best[i] + rowCost(i, j);
-      if (cost < best[j]) {
-        best[j] = cost;
-        cut[j] = i;
-      }
-    }
-  }
-
-  const rows = [];
-  for (let j = n; j > 0; j = cut[j]) rows.unshift([cut[j], j]);
-
-  const boxes = [];
-  rows.forEach(([i, j]) => {
-    const g = geometry(i, j);
-    const h = Math.round(g.h);
-    const row = [];
-    for (let k = i; k < j; k++) row.push({ index: k, w: Math.floor(g.widths[k - i]), h });
-    // rounding leftovers go to the last tile so the row ends exactly at the edge
-    const used = row.reduce((s, b) => s + b.w, 0) + GAP * (row.length - 1);
-    row[row.length - 1].w += width - used;
-    // the frame each tile shows: the item's crop, trimmed if its box changed the shape
-    row.forEach((b) => {
-      b.crop = fitCrop(items[b.index], b.w / b.h);
-      b.trimmed = b.crop !== (items[b.index].crop || null);
-    });
-    boxes.push(...row);
-  });
-  return boxes;
-}
 
 function caption(item) {
   if (!item.title) return "";
@@ -202,7 +58,8 @@ function videoTile(item, box) {
   const v = item.video;
   return `
     <video class="tile-media" muted loop playsinline preload="none" disablepictureinpicture
-           poster="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}"></video>`;
+           poster="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}"></video>
+    <img class="tile-poster" loading="lazy" alt="" src="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}">`;
 }
 
 // ---------- video playback (HLS adaptive or plain MP4) ----------
@@ -229,6 +86,29 @@ function attachVideo(video, item, { grid = true } = {}) {
   }
 }
 
+// Keep the still over the player until a frame reaches the compositor.
+function afterVideoFrame(video, callback) {
+  let id;
+  const onPlaying = () => {
+    if (video.requestVideoFrameCallback) id = video.requestVideoFrameCallback(callback);
+    else requestAnimationFrame(() => requestAnimationFrame(callback));
+  };
+  video.addEventListener("playing", onPlaying, { once: true });
+  return () => {
+    video.removeEventListener("playing", onPlaying);
+    if (id != null) video.cancelVideoFrameCallback(id);
+  };
+}
+
+function playGridVideo(video, item) {
+  const poster = video.parentElement.querySelector(".tile-poster");
+  if (video.dataset.playPending || !video.paused) return;
+  video.dataset.playPending = "1";
+  video._cancelFrame = afterVideoFrame(video, () => { poster.hidden = true; });
+  attachVideo(video, item);
+  video.play().catch(() => {}).finally(() => { delete video.dataset.playPending; });
+}
+
 function setupGridVideos(grid, items) {
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const videos = [...grid.querySelectorAll("video")];
@@ -238,7 +118,7 @@ function setupGridVideos(grid, items) {
   const loader = new IntersectionObserver(
     (entries) =>
       entries.forEach(({ isIntersecting, target }) => {
-        if (!isIntersecting) return;
+        if (!isIntersecting || document.body.classList.contains("lb-open")) return;
         attachVideo(target, itemOf(target));
         loader.unobserve(target);
       }),
@@ -250,8 +130,7 @@ function setupGridVideos(grid, items) {
     (entries) =>
       entries.forEach(({ isIntersecting, target }) => {
         if (isIntersecting && !reduceMotion && !document.hidden && !document.body.classList.contains("lb-open")) {
-          attachVideo(target, itemOf(target));
-          target.play().catch(() => {});
+          playGridVideo(target, itemOf(target));
         } else {
           target.pause();
         }
@@ -260,7 +139,6 @@ function setupGridVideos(grid, items) {
   );
 
   videos.forEach((v) => {
-    v.classList.add("is-loaded"); // poster shows immediately
     loader.observe(v);
     player.observe(v);
   });
@@ -269,70 +147,252 @@ function setupGridVideos(grid, items) {
 
 // ---------- lightbox ----------
 
-// Size of a cropped frame that fits the lightbox (leaves room for toolbar/caption).
+// Fit the complete saved composition inside the available viewport.
 function frameSize(item) {
   const r = ratio(item);
-  const w = Math.min(window.innerWidth * 0.94, window.innerHeight * 0.86 * r);
-  return { w: Math.round(w), h: Math.round(w / r) };
+  const w = Math.min(Math.max(1, window.innerWidth - 16), Math.max(1, window.innerHeight - 112) * r);
+  return { w, h: w / r };
+}
+
+function sizeFrame(frame, item) {
+  const { w, h } = frameSize(item);
+  frame.style.width = w + "px";
+  frame.style.height = h + "px";
 }
 
 function slidesFor(items) {
   return items.map((item) => {
-    const dpr = window.devicePixelRatio || 1;
-    if (item.type === "video") {
-      const video = `<video class="lb-video" muted loop playsinline controls autoplay poster="${esc(item.video.poster)}" style="${cropStyle(item.crop)}"></video>`;
-      const f = item.crop && frameSize(item);
-      return {
-        type: "html",
-        html: item.crop ? `<div class="crop-frame" style="width:${f.w}px;height:${f.h}px">${video}</div>` : video,
-        caption: esc(item.title),
-        thumbSrc: item.video.posterSmall || item.video.poster,
-        itemRef: item,
-      };
-    }
-    // Full-screen photo: smallest stored width that covers this screen at its pixel density
-    // (original size only on very large / high-DPI screens).
-    const widths = photoWidths(item);
-    const pick = (need) => widths.find((x) => x >= need) || widths.at(-1);
-    const thumbSrc = photoUrl(item, widths[0], "webp");
-    if (item.crop) {
-      const f = frameSize(item);
-      const src = photoUrl(item, pick(drawnWidth(item.crop, f.w) * dpr), "webp");
-      return {
-        type: "html",
-        html: `<div class="crop-frame" style="width:${f.w}px;height:${f.h}px"><img src="${esc(src)}" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item.crop)}"></div>`,
-        thumbSrc, caption: esc(item.title),
-      };
-    }
-    const need = Math.max(window.innerWidth, window.innerHeight * ratio(item)) * dpr;
-    return { src: photoUrl(item, pick(need), "webp"), thumbSrc, caption: esc(item.title) };
+    const video = item.type === "video";
+    const media = video
+      ? `<video class="lb-video" muted loop playsinline preload="none" style="${cropStyle(item.crop)}"></video>
+         <img class="lb-poster" alt="" style="${cropStyle(item.crop)}">`
+      : `<div class="lb-photo-content"><img class="lb-photo" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item.crop)}"></div>`;
+    return {
+      type: "html",
+      html: `<div class="crop-frame lb-frame">${media}</div>${video ? '<button class="lb-play" hidden>Play</button><button class="lb-toggle" hidden>Pause</button>' : ''}`,
+      caption: esc(item.title),
+      itemRef: item,
+    };
   });
 }
 
-function openLightbox(items, startIndex, gridVideos) {
-  gridVideos.forEach((v) => v.pause());
+function openLightbox(items, startIndex, gridVideos, grid) {
   document.body.classList.add("lb-open");
-  const lbHls = [];
+  gridVideos.forEach(releaseVideo);
+  let active = null;
+  let cleanup = () => {};
+  const resize = () => {
+    if (active) { sizeFrame(active.frame, active.item); active.upgrade?.(active.scale || 1); }
+  };
+  window.addEventListener("resize", resize);
+
+  function stop() {
+    cleanup();
+    cleanup = () => {};
+    if (active?.video) releaseVideo(active.video);
+    active = null;
+  }
+
+  function select(fb, slide) {
+    if (!slide || !slide.el || active?.slide === slide) return;
+    stop();
+    const frame = slide.el.querySelector(".lb-frame");
+    if (!frame) return;
+    const item = slide.itemRef;
+    const tile = grid.querySelector(`[data-index="${items.indexOf(item)}"]`);
+    const video = frame.querySelector("video");
+    active = { frame, item, slide, video };
+    sizeFrame(frame, item);
+    if (video) {
+      const poster = frame.querySelector(".lb-poster");
+      const play = slide.el.querySelector(".lb-play");
+      const toggle = slide.el.querySelector(".lb-toggle");
+      poster.hidden = false;
+      play.hidden = true;
+      toggle.hidden = true;
+      toggle.textContent = "Pause";
+      poster.src = tile?.querySelector(".tile-poster")?.currentSrc || item.video.posterSmall || item.video.poster;
+      let alive = true;
+      const presented = () => {
+        if (!alive) return;
+        poster.hidden = true;
+        play.hidden = true;
+        toggle.hidden = false;
+      };
+      const cancelFrame = afterVideoFrame(video, presented);
+      const start = () => {
+        attachVideo(video, item, { grid: false });
+        video.play().catch(() => { if (alive) { play.hidden = false; toggle.hidden = true; } });
+      };
+      const onTouchStart = (e) => { video._touchStart = e.touches[0].clientX; };
+      const onTouchEnd = (e) => {
+        const dx = e.changedTouches[0].clientX - video._touchStart;
+        if (Math.abs(dx) > 65) dx < 0 ? fb.next() : fb.prev();
+      };
+      frame.addEventListener("touchstart", onTouchStart, { passive: true });
+      frame.addEventListener("touchend", onTouchEnd, { passive: true });
+      cleanup = () => {
+        alive = false;
+        cancelFrame();
+        frame.removeEventListener("touchstart", onTouchStart);
+        frame.removeEventListener("touchend", onTouchEnd);
+      };
+      play.onclick = start;
+      toggle.onclick = () => {
+        if (video.paused) { video.play().catch(() => {}); toggle.textContent = "Pause"; }
+        else { video.pause(); toggle.textContent = "Play"; }
+      };
+      start();
+      return;
+    }
+    const img = frame.querySelector(".lb-photo");
+    const tileImg = tile?.querySelector("img");
+    const widths = photoWidths(item);
+    const upgrade = (scale) => {
+      if (active?.slide === slide) active.scale = scale;
+      const need = drawnWidth(item.crop, frameSize(item).w) * (window.devicePixelRatio || 1) * scale;
+      const width = widths.find((w) => w >= need) || widths.at(-1);
+      if (Number(img.dataset.width || 0) >= width) return;
+      const next = new Image();
+      next.onload = () => {
+        if (Number(img.dataset.width || 0) < width) {
+          img.src = next.src;
+          img.dataset.width = width;
+        }
+      };
+      next.src = photoUrl(item, width, "webp");
+    };
+    img.src = tileImg?.currentSrc || photoUrl(item, widths[0], "webp");
+    const match = img.src.match(/\/(\d+)\.\w+(?:\?|$)/);
+    img.dataset.width = match?.[1] || 0;
+    active.upgrade = upgrade;
+    upgrade(1);
+    cleanup = setupPhotoZoom(frame, img, upgrade, fb);
+  }
+
   Fancybox.show(slidesFor(items), {
     startIndex,
+    Carousel: { touch: false },
     on: {
-      done: (_fb, slide) => {
-        const video = slide.el && slide.el.querySelector("video.lb-video");
-        if (!video || video.dataset.attached) return;
-        attachVideo(video, slide.itemRef, { grid: false });
-        const h = hlsInstances.get(video);
-        if (h) lbHls.push([video, h]);
-        video.play().catch(() => {});
+      done: (fb, slide) => { if (slide.el?.classList.contains("is-selected") || fb.getSlide() === slide) select(fb, slide); },
+      'Carousel.change': (fb) => {
+        const slide = fb.getSlide();
+        if (slide?.el?.querySelector(".lb-frame")) select(fb, slide);
+        else stop();
+      },
+      ready: (fb) => {
+        if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
+          const button = document.createElement("button");
+          button.className = "lb-fullscreen";
+          button.textContent = "Fullscreen";
+          button.onclick = () => {
+            if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+            else fb.container.requestFullscreen().catch(() => {});
+          };
+          fb.container.append(button);
+        }
       },
       close: () => {
-        lbHls.forEach(([video, h]) => {
-          h.destroy();
-          hlsInstances.delete(video);
-        });
+        stop();
+        window.removeEventListener("resize", resize);
         document.body.classList.remove("lb-open");
+        gridVideos.forEach((v) => {
+          const rect = v.getBoundingClientRect();
+          if (!document.hidden && rect.top < innerHeight * 0.65 && rect.bottom > innerHeight * 0.35 &&
+              !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            playGridVideo(v, items[Number(v.closest(".tile").dataset.index)]);
+          }
+        });
       },
     },
   });
+}
+
+function releaseVideo(video) {
+  video.pause();
+  video._cancelFrame?.();
+  const poster = video.parentElement?.querySelector(".tile-poster");
+  if (poster) poster.hidden = false;
+  const hls = hlsInstances.get(video);
+  if (hls) { hls.destroy(); hlsInstances.delete(video); }
+  video.removeAttribute("src");
+  delete video.dataset.attached;
+  video.load();
+}
+
+// Pointer gestures work on both cropped and uncropped compositions.
+function setupPhotoZoom(frame, img, upgrade, fb) {
+  const content = frame.querySelector(".lb-photo-content");
+  const points = new Map();
+  let scale = 1, x = 0, y = 0, previous = null, lastTap = 0, down = null;
+  const clamp = () => {
+    const mx = frame.clientWidth * (scale - 1) / 2;
+    const my = frame.clientHeight * (scale - 1) / 2;
+    x = Math.max(-mx, Math.min(mx, x));
+    y = Math.max(-my, Math.min(my, y));
+    content.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
+    upgrade(scale);
+  };
+  const state = () => {
+    const p = [...points.values()];
+    return p.length > 1
+      ? { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2, d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) }
+      : p.length ? { ...p[0], d: 0 } : null;
+  };
+  const zoomAt = (next, px, py) => {
+    const r = frame.getBoundingClientRect();
+    const dx = px - r.left - r.width / 2, dy = py - r.top - r.height / 2;
+    const n = Math.max(1, Math.min(5, next));
+    x = dx - (dx - x) * n / scale;
+    y = dy - (dy - y) * n / scale;
+    scale = n;
+  };
+  const onDown = (e) => {
+    if (e.target.closest("button")) return;
+    frame.setPointerCapture(e.pointerId);
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (points.size === 1) down = { x: e.clientX, y: e.clientY, time: Date.now() };
+    else down = null;
+    previous = state();
+  };
+  const onMove = (e) => {
+    if (!points.has(e.pointerId)) return;
+    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const current = state();
+    if (current && previous) {
+      if (current.d && previous.d) zoomAt(scale * current.d / previous.d, previous.x, previous.y);
+      if (scale > 1) { x += current.x - previous.x; y += current.y - previous.y; }
+      clamp();
+    }
+    previous = current;
+  };
+  const onUp = (e) => {
+    if (!points.has(e.pointerId)) return;
+    points.delete(e.pointerId);
+    if (!points.size && down && e.type === "pointerup") {
+      const dx = e.clientX - down.x, dy = e.clientY - down.y;
+      if (scale === 1 && Math.abs(dx) > 65 && Math.abs(dy) < 65) {
+        dx < 0 ? fb.next() : fb.prev();
+      } else if (Math.hypot(dx, dy) < 12 && Date.now() - down.time < 350) {
+        if (Date.now() - lastTap < 320) {
+          zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY);
+          clamp();
+          lastTap = 0;
+        } else lastTap = Date.now();
+      }
+    }
+    previous = state();
+  };
+  frame.addEventListener("pointerdown", onDown);
+  frame.addEventListener("pointermove", onMove);
+  frame.addEventListener("pointerup", onUp);
+  frame.addEventListener("pointercancel", onUp);
+  return () => {
+    frame.removeEventListener("pointerdown", onDown);
+    frame.removeEventListener("pointermove", onMove);
+    frame.removeEventListener("pointerup", onUp);
+    frame.removeEventListener("pointercancel", onUp);
+  };
 }
 
 // ---------- render ----------
@@ -353,12 +413,6 @@ function render(items) {
     })
     .join("");
 
-  // Fade images in once decoded (colored box shows until then).
-  grid.querySelectorAll("img").forEach((img) => {
-    const show = () => img.classList.add("is-loaded");
-    img.complete ? show() : img.addEventListener("load", show, { once: true });
-  });
-
   const gridVideos = setupGridVideos(grid, items);
 
   const open = (e) => {
@@ -366,7 +420,7 @@ function render(items) {
     if (!tile) return;
     if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
-    openLightbox(items, Number(tile.dataset.index), gridVideos);
+    openLightbox(items, Number(tile.dataset.index), gridVideos, grid);
   };
   grid.addEventListener("click", open);
   grid.addEventListener("keydown", open);

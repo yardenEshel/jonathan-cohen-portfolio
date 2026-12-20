@@ -144,13 +144,13 @@ def build_video(src, name=None, out_root=None):
                 str(out / "%v" / "index.m3u8")]
         run(cmd)
 
-    poster = out / "poster.jpg"
-    if not poster.exists():
-        run(["ffmpeg", "-y", "-ss", "0.5", "-i", str(src), "-frames:v", "1", "-q:v", "3", str(poster)])
-    for tw in (800, 1600):
-        p = out / f"poster-{tw}.webp"
-        if not p.exists():
-            run(["vipsthumbnail", str(poster), "--size", f"{tw}x", "-o", f"{p}[Q=80]"])
+    with tempfile.TemporaryDirectory() as tmp:
+        poster = Path(tmp) / "first-frame.png"
+        run(["ffmpeg", "-v", "error", "-i", str(src), "-map", "0:v:0", "-frames:v", "1", str(poster)])
+        for tw in (800, 1600):
+            target = out / f"first-frame-{tw}.webp"
+            if not target.exists():
+                run(["vipsthumbnail", str(poster), "--size", f"{tw}x", "-o", f"{target}[Q=80]"])
 
     rel = f"media/videos/{name}"
     return {
@@ -159,9 +159,9 @@ def build_video(src, name=None, out_root=None):
         "title": "",
         "width": w,
         "height": h,
-        "color": avg_color(poster),
-        "video": {"hls": f"{rel}/master.m3u8", "poster": f"{rel}/poster-1600.webp",
-                  "posterSmall": f"{rel}/poster-800.webp"},
+        "color": avg_color(out / "first-frame-800.webp"),
+        "video": {"hls": f"{rel}/master.m3u8", "poster": f"{rel}/first-frame-1600.webp",
+                  "posterSmall": f"{rel}/first-frame-800.webp"},
     }
 
 

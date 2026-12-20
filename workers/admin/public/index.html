@@ -27,9 +27,9 @@
     <section class="panel" aria-labelledby="upload-h">
       <h2 id="upload-h">Add photos &amp; videos</h2>
       <label id="drop" class="drop" for="file-input">
-        <input id="file-input" type="file" multiple accept="image/*,video/*,.heic,.heif,.dng,.mov,.mkv">
+        <input id="file-input" type="file" multiple accept=".jpg,.jpeg,.heic,.heif,.png,.tif,.tiff,.dng,.mov,.mp4,.m4v,.mkv">
         <strong>Drop files here</strong> or click to choose.
-        <span class="hint">Photos: JPG, HEIC, PNG, TIFF, DNG. Videos: MOV, MP4. Use normal colour (not HLG / D-Log) for drone video.</span>
+        <span class="hint">Photos: JPG, HEIC, HEIF, PNG, TIFF, DNG. Videos: MOV, MP4, M4V, MKV. Export HDR or 10-bit video as SDR Rec.709 first.</span>
       </label>
       <p id="upload-msg" class="msg" role="alert" hidden></p>
       <ul id="uploads" class="uploads"></ul>
@@ -37,7 +37,13 @@
 
     <section class="panel" aria-labelledby="items-h">
       <h2 id="items-h">Your work</h2>
-      <p class="hint">Drag cards to change the order on the site. Changes save automatically.</p>
+      <p class="hint">Arrange the live portfolio in its gallery layout. Changes save automatically.</p>
+      <button id="arrange-toggle" type="button" class="ghost" aria-expanded="false" aria-controls="arrange">Preview and arrange</button>
+      <p id="order-msg" class="msg" role="status"></p>
+      <section id="arrange" hidden aria-label="Portfolio preview">
+        <p class="hint">Drag a handle or use the move buttons.</p>
+        <div id="arrange-grid"></div>
+      </section>
       <ul id="items" class="items"></ul>
       <p id="items-empty" class="hint" hidden>Nothing here yet — add your first photo or video above.</p>
     </section>
@@ -48,11 +54,11 @@
         <label>About you <textarea name="about_text" rows="6" maxlength="4000"></textarea></label>
         <label>About photo <select name="about_photo"><option value="">— none —</option></select></label>
         <label>Contact email <input name="contact_email" type="email" maxlength="300"></label>
-        <label>Instagram link <input name="instagram" type="url" maxlength="300" placeholder="https://instagram.com/…"></label>
-        <label>Facebook link <input name="facebook" type="url" maxlength="300"></label>
-        <label>LinkedIn link <input name="linkedin" type="url" maxlength="300"></label>
-        <label>Behance link <input name="behance" type="url" maxlength="300"></label>
-        <label>X / Twitter link <input name="twitter" type="url" maxlength="300"></label>
+        <div class="social-field"><label>Instagram link <input name="instagram" type="url" maxlength="300" placeholder="https://instagram.com/…"></label><button type="button" class="ghost remove-social" data-field="instagram" aria-label="Remove Instagram">Remove</button></div>
+        <div class="social-field"><label>Facebook link <input name="facebook" type="url" maxlength="300"></label><button type="button" class="ghost remove-social" data-field="facebook" aria-label="Remove Facebook">Remove</button></div>
+        <div class="social-field"><label>LinkedIn link <input name="linkedin" type="url" maxlength="300"></label><button type="button" class="ghost remove-social" data-field="linkedin" aria-label="Remove LinkedIn">Remove</button></div>
+        <div class="social-field"><label>Behance link <input name="behance" type="url" maxlength="300"></label><button type="button" class="ghost remove-social" data-field="behance" aria-label="Remove Behance">Remove</button></div>
+        <div class="social-field"><label>X / Twitter link <input name="twitter" type="url" maxlength="300"></label><button type="button" class="ghost remove-social" data-field="twitter" aria-label="Remove X / Twitter">Remove</button></div>
         <div class="row"><button type="submit">Save</button><span id="site-msg" class="msg" role="status"></span></div>
       </form>
     </section>
@@ -87,6 +93,8 @@
       <button type="button" class="ghost cancel">Cancel</button><button type="button" class="save">Save</button></div>
   </dialog>
 
+  <script src="gallery-layout.js"></script>
+  <script src="arrange.js"></script>
   <script src="admin.js"></script>
 </body>
 </html>

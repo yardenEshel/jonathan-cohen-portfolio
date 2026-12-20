@@ -28,7 +28,13 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .drop .hint { display: block; margin-top: 8px; }
 .uploads { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
-.uploads li { display: grid; grid-template-columns: 1fr 200px auto; gap: 12px; align-items: center; font-size: 14px; }
+.uploads li { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 14px; }
+.upload-name { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.uploads progress { flex: 1 1 100px; min-width: 0; }
+.upload-error { flex-basis: 100%; color: var(--red); overflow-wrap: anywhere; }
+.upload-error:empty { display: none; }
+.uploads button[hidden] { display: none; }
+@media (max-width: 480px) { .uploads li { display: grid; grid-template-columns: minmax(0, 1fr) auto; } .upload-name, .uploads progress, .upload-error { grid-column: 1 / -1; } .uploads button { justify-self: end; } }
 .uploads progress { width: 100%; accent-color: var(--fg); }
 
 .items { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
@@ -81,3 +87,17 @@ dialog .row { justify-content: flex-end; margin-top: 16px; }
 .aspects { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .aspects button { padding: 4px 10px; font-size: 13px; }
 .aspects button[aria-pressed="true"] { background: var(--fg); color: var(--bg); }
+
+.social-field { display: flex; align-items: end; gap: 8px; }
+.social-field label { flex: 1; min-width: 0; }
+[hidden] { display: none !important; }
+#arrange { margin: 16px 0 24px; }
+#arrange-grid { display: flex; flex-wrap: wrap; gap: 12px; align-items: start; }
+.preview-frame { position: relative; overflow: hidden; background: #1a1a1a; }
+.preview-frame img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.preview-actions { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 4px; }
+.preview-actions button { font-size: 12px; padding: 5px 8px; }
+.move-handle { touch-action: none; cursor: grab; min-width: 44px; min-height: 44px; }
+.preview-tile.dragging { opacity: .45; }
+.preview-tile.drop-target .preview-frame, .preview-end.drop-target { outline: 2px solid var(--amber); outline-offset: 2px; }
+.preview-end { border: 1px dashed var(--line); color: var(--muted); padding: 12px; font-size: 13px; }

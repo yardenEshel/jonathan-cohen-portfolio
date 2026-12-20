@@ -7,6 +7,7 @@ const $ = (s, el = document) => el.querySelector(s);
 let items = [];
 let pollTimer = null;
 let dragId = null;
+let orderRevision = 0;
 
 async function call(path, { method = "GET", body } = {}) {
   const res = await fetch(API + path, {
@@ -81,41 +82,81 @@ function putWithProgress(url, file, headers, onProgress) {
 
 const NOT_STARTED = "Uploaded, but processing couldn't start. Press Retry on the card in a few minutes; if it keeps happening, tell your developer.";
 
-async function uploadOne(file) {
-  const bar = el("progress", { max: "1", value: "0" });
-  const chip = el("span", { class: "status uploading", text: "Uploading" });
-  const li = el("li", {}, el("span", { text: file.name }), bar, chip);
+const UPLOAD_EXTENSIONS = new Set(["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "dng", "mov", "mp4", "m4v", "mkv"]);
+
+function refreshUploadDetails() {
+  // A dashboard refresh must never interrupt a transfer.
+  Promise.allSettled([refreshItems(), loadUsage()]);
+}
+
+function uploadOne(file) {
+  const bar = el("progress", { max: "1", value: "0", "aria-label": `Upload progress for ${file.name}` });
+  const chip = el("span", { class: "status uploading", text: "Waiting" });
+  const message = el("span", { class: "upload-error", role: "alert" });
+  const retryButton = el("button", { class: "ghost", type: "button", text: "Retry", hidden: true });
+  const li = el("li", {}, el("span", { class: "upload-name", text: file.name }), bar, chip, retryButton, message);
   $("#uploads").append(li);
-  let id = null;
-  let uploaded = false;
-  try {
-    const created = await call("uploads", {
-      method: "POST", body: { filename: file.name, size: file.size, contentType: file.type },
-    });
-    id = created.id;
-    await refreshItems();
-    await putWithProgress(created.upload.url, file, created.upload.headers, (p) => (bar.value = p));
-    uploaded = true;
-    const { dispatched } = await call(`uploads/${id}/complete`, { method: "POST" });
-    bar.value = 1;
-    chip.className = "status processing";
-    chip.textContent = "Processing…";
-    if (dispatched === false) showUploadMsg(NOT_STARTED);
-    setTimeout(() => li.remove(), 4000);
-  } catch (e) {
-    chip.className = "status failed";
-    chip.textContent = "Failed";
-    showUploadMsg(e.code === "storage_full" ? "Storage is full — delete something before uploading." : `${file.name}: ${e.message}`);
-    // Don't leave a half-made item holding storage: remove it (the file never fully arrived).
-    if (id && !uploaded) await call(`items/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  let created = null;
+  let attemptedPut = false;
+  let busy = false;
+
+  async function run() {
+    if (busy) return;
+    busy = true;
+    retryButton.hidden = true;
+    message.textContent = "";
+    chip.className = "status uploading";
+    chip.textContent = "Uploading";
+    try {
+      if (!UPLOAD_EXTENSIONS.has(file.name.split(".").pop().toLowerCase()) || !file.name.includes(".")) {
+        const err = new Error("Choose a supported photo or video format.");
+        err.code = "unsupported_type";
+        throw err;
+      }
+      if (!created) {
+        created = await call("uploads", {
+          method: "POST", body: { filename: file.name, size: file.size, contentType: file.type },
+        });
+      }
+      let result;
+      if (attemptedPut) {
+        // The PUT or completion response may have been lost after succeeding.
+        try { result = await call(`uploads/${created.id}/complete`, { method: "POST" }); }
+        catch (err) {
+          if (err.code !== "upload_missing") throw err;
+          const renewed = await call(`uploads/${created.id}/renew`, { method: "POST", body: { contentType: file.type } });
+          created.upload = renewed.upload;
+        }
+      }
+      if (!result) {
+        bar.value = 0;
+        attemptedPut = true;
+        await putWithProgress(created.upload.url, file, created.upload.headers, (p) => (bar.value = p));
+        chip.textContent = "Finishing…";
+        result = await call(`uploads/${created.id}/complete`, { method: "POST" });
+      }
+      bar.value = 1;
+      chip.className = "status processing";
+      chip.textContent = "Processing…";
+      if (result.dispatched === false) message.textContent = NOT_STARTED;
+      else setTimeout(() => li.remove(), 4000);
+      refreshUploadDetails();
+    } catch (err) {
+      chip.className = "status failed";
+      chip.textContent = "Failed";
+      message.textContent = err.code === "storage_full" ? "Not enough free storage. Delete something first." : err.message || "Check your connection and retry.";
+      retryButton.hidden = err.code === "unsupported_type" || err.code === "too_big" || err.code === "bad_size";
+    } finally { busy = false; }
   }
-  await Promise.all([refreshItems(), loadUsage()]);
+  retryButton.addEventListener("click", run);
+  return run;
 }
 
 async function uploadFiles(files) {
   showUploadMsg("");
   if (storageFull) return showUploadMsg("Storage is full — delete something before uploading.");
-  for (const f of files) await uploadOne(f); // one at a time keeps progress readable on slow connections
+  const jobs = files.map(uploadOne);
+  for (const run of jobs) await run();
 }
 
 function setupDrop() {
@@ -239,13 +280,34 @@ async function retry(it) {
   await refreshItems();
 }
 
-async function moveBefore(fromId, toId) {
-  const from = items.findIndex((i) => i.id === fromId);
-  const [moved] = items.splice(from, 1);
-  items.splice(items.findIndex((i) => i.id === toId), 0, moved);
+async function saveOrder(next) {
+  if (orderSaving || next.every((it, i) => it.id === items[i]?.id)) return;
+  const previous = items;
+  orderRevision++;
+  items = next;
+  orderSaving = true;
   renderItems();
-  try { await call("order", { method: "PUT", body: { ids: items.map((i) => i.id) } }); }
-  catch (e) { showUploadMsg(e.message); await refreshItems(); }
+  $("#order-msg").textContent = "Saving order…";
+  try {
+    await call("order", { method: "PUT", body: { ids: items.map((i) => i.id) } });
+    $("#order-msg").textContent = "Order saved.";
+  } catch (e) {
+    items = previous;
+    renderItems();
+    $("#order-msg").textContent = "Couldn't save order. " + e.message;
+  } finally {
+    orderSaving = false;
+    orderRevision++;
+  }
+}
+
+function moveBefore(fromId, toId) {
+  const next = [...items];
+  const from = next.findIndex((i) => i.id === fromId);
+  if (from < 0 || !next.some((i) => i.id === toId) || fromId === toId) return;
+  const [moved] = next.splice(from, 1);
+  next.splice(next.findIndex((i) => i.id === toId), 0, moved);
+  return saveOrder(next);
 }
 
 function confirmDelete(it) {
@@ -264,13 +326,18 @@ function renderItems() {
   $("#items").replaceChildren(...items.map(card));
   $("#items-empty").hidden = items.length > 0;
   fillPhotoChoices();
+  renderArrange();
 }
 
 const editing = () => document.activeElement?.closest?.("#items") && document.activeElement.matches("input");
 
 async function refreshItems() {
-  ({ items } = await call("items"));
-  if (!editing()) renderItems();
+  const revision = orderRevision;
+  const result = await call("items");
+  if (revision === orderRevision && !dragId && !arrangeDrag && !orderSaving && !editing()) {
+    ({ items } = result);
+    renderItems();
+  }
   schedulePoll();
 }
 
@@ -407,9 +474,24 @@ async function loadSite() {
   const form = $("#site-form");
   for (const f of form.elements) if (f.name) f.value = site[f.name] || "";
   fillPhotoChoices();
+  document.querySelectorAll(".remove-social").forEach((b) => {
+    b.hidden = !form.elements[b.dataset.field].value.trim();
+  });
 }
 
 function setupSiteForm() {
+  document.querySelectorAll(".remove-social").forEach((button) => {
+    const input = $("#site-form [name=" + button.dataset.field + "]");
+    const update = () => { button.hidden = !input.value.trim(); };
+    input.addEventListener("input", update);
+    button.addEventListener("click", () => {
+      input.value = "";
+      update();
+      $("#site-msg").textContent = "Save to remove this link.";
+    });
+    update();
+
+  });
   const form = $("#site-form");
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -428,6 +510,7 @@ function setupSiteForm() {
 
 // ---------- start ----------
 setupDrop();
+setupArrange();
 setupSiteForm();
 setupCropDialog();
 Promise.all([loadUsage(), refreshItems()]).then(loadSite).catch((e) => showUploadMsg(e.message));

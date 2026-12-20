@@ -44,11 +44,22 @@ async function createUpload(request, env) {
     "INSERT INTO items (id, type, slug, status, raw_key, raw_bytes, position) VALUES (?, ?, ?, 'uploading', ?, ?, ?)"
   ).bind(id, type, `pending-${id}`, rawKey, size, max + 1).run();
 
+  return json({ id, upload: await uploadTarget(env, id, rawKey, contentType) }, 201);
+}
+
+async function uploadTarget(env, id, rawKey, contentType) {
   const headers = contentType ? { "content-type": contentType } : {};
   const url = env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
     ? await presignPut({ accountId: env.R2_ACCOUNT_ID, accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY, bucket: BUCKET, key: rawKey })
     : `/api/admin/raw/${id}`;
-  return json({ id, upload: { url, method: "PUT", headers } }, 201);
+  return { url, method: "PUT", headers };
+}
+
+async function renewUpload(request, env, id) {
+  const item = await row(env, id);
+  if (!item || item.status !== "uploading") return error(409, "not_uploading", "This upload is no longer available.");
+  const { contentType = "" } = await request.json();
+  return json({ upload: await uploadTarget(env, id, item.raw_key, contentType) });
 }
 
 // Dev-only stand-in for the presigned URL: stores the body as the item's raw object.
@@ -87,11 +98,13 @@ async function retryItem(env, id) {
 
 async function completeUpload(env, id) {
   const item = await row(env, id);
-  if (!item || item.status !== "uploading") return error(404, "not_found");
+  if (!item) return error(404, "not_found");
+  if (item.status !== "uploading") return json({ ok: true, dispatched: null });
   const obj = await env.MEDIA.head(item.raw_key);
   if (!obj) return error(409, "upload_missing", "The file didn't finish uploading. Try again.");
-  await env.DB.prepare("UPDATE items SET status='processing', raw_bytes=? WHERE id=?").bind(obj.size, id).run();
-  return json({ ok: true, dispatched: await dispatch(env, id) });
+  if (obj.size !== item.raw_bytes) return error(409, "upload_missing", "The file didn't finish uploading. Try again.");
+  const changed = await env.DB.prepare("UPDATE items SET status='processing', raw_bytes=? WHERE id=? AND status='uploading'").bind(obj.size, id).run();
+  return json({ ok: true, dispatched: changed.meta.changes ? await dispatch(env, id) : null });
 }
 
 async function patchItem(request, env, id) {
@@ -163,6 +176,7 @@ async function route(request, env, path) {
     return json({ items: results.map(adminItem) });
   }
   if (m === "POST" && path === "uploads") return createUpload(request, env);
+  if (m === "POST" && (id = path.match(/^uploads\/([\w-]+)\/renew$/)?.[1])) return renewUpload(request, env, id);
   if (m === "POST" && (id = path.match(/^uploads\/([\w-]+)\/complete$/)?.[1])) return completeUpload(env, id);
   if (m === "PUT" && (id = path.match(/^raw\/([\w-]+)$/)?.[1])) return localRawPut(request, env, id);
   if (m === "PATCH" && (id = path.match(/^items\/([\w-]+)$/)?.[1])) return patchItem(request, env, id);

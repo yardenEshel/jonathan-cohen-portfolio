@@ -43,6 +43,23 @@ describe("admin API", () => {
     expect((await row(id)).status).toBe("processing");
   });
 
+  it("completion is repeatable and rejects a partial object", async () => {
+    const { id, upload } = await (await api("uploads", { method: "POST", body: { filename: "phone.HEIC", size: 4 } })).json();
+    const put = (body) => SELF.fetch(new URL(upload.url, "https://admin").href, { method: "PUT", body });
+    await put(new Uint8Array([1, 2]));
+    expect((await api(`uploads/${id}/complete`, { method: "POST" })).status).toBe(409);
+    await put(new Uint8Array([1, 2, 3, 4]));
+    expect((await api(`uploads/${id}/complete`, { method: "POST" })).status).toBe(200);
+    const repeated = await api(`uploads/${id}/complete`, { method: "POST" });
+    expect(await repeated.json()).toEqual({ ok: true, dispatched: null });
+    expect((await row(id)).status).toBe("processing");
+  });
+
+  it.each(["jpg", "heic", "heif", "png", "tif", "tiff", "dng", "mov", "mp4", "m4v", "mkv"])("accepts %s", async (ext) => {
+    const res = await api("uploads", { method: "POST", body: { filename: `phone.${ext}`, size: 1 } });
+    expect(res.status).toBe(201);
+  });
+
   it("complete without raw object -> 409 upload_missing", async () => {
     const { id } = await (await api("uploads", { method: "POST", body: { filename: "a.jpg", size: 1, contentType: "image/jpeg" } })).json();
     const res = await api(`uploads/${id}/complete`, { method: "POST" });

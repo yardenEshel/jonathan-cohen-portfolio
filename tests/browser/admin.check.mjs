@@ -77,17 +77,20 @@ let failed = await run([
     const after = await page.ev(`[...document.querySelectorAll('[data-id]')].map(e => e.dataset.id)`);
     assert(after[0] === order[order.length - 1], `expected ${order[order.length - 1]} first, got ${after[0]}`);
   }],
-  ["a dropped upload leaves no stuck card", async () => {
+  ["a dropped upload can be retried", async () => {
     await page.goto(ADMIN);
     await page.waitFor(`!!document.querySelector('#storage .meter-text')`);
-    const before = await page.ev(`document.querySelectorAll('[data-id]').length`);
+    const before = await page.ev(`[...document.querySelectorAll('[data-id]')].map(n=>n.dataset.id)`);
     await page.failRequests("*/api/admin/raw/*");
     await page.setFiles("#file-input", [jpg]);
-    await page.waitFor(`/Failed/.test(document.querySelector('#uploads')?.textContent || '')`, 15000);
-    await sleep(1500);
+    await page.waitFor(`!!document.querySelector('#uploads button:not([hidden])')`, 15000);
     await page.stopFailing();
-    assert(await page.ev(`document.querySelectorAll('[data-id]').length`) === before, "ghost Uploading card left behind");
-    assert(await page.ev(`!document.querySelector('#upload-msg').hidden`), "no message shown");
+    await page.ev(`document.querySelector('#uploads button:not([hidden])').click()`);
+    await page.waitFor(`/Processing/.test(document.querySelector('#uploads')?.textContent || '')`, 15000);
+    await page.waitFor(`[...document.querySelectorAll('[data-id]')].some(n=>!${JSON.stringify(before)}.includes(n.dataset.id))`);
+    const added = await page.ev(`[...document.querySelectorAll('[data-id]')].map(n=>n.dataset.id).filter(id=>!${JSON.stringify(before)}.includes(id))`);
+    assert(added.length === 1, "retry created duplicate items");
+    await fetch(`${ADMIN}/api/admin/items/${added[0]}`, {method:"DELETE"});
   }],
   ["delete removes item", async () => {
     if (shots) await page.screenshot(join(shots, "admin.jpg"));
