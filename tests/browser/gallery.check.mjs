@@ -108,7 +108,10 @@ const failed = await run([
   ["lightbox photo loads a width matched to the screen", async () => {
     await page.ev(`[...document.querySelectorAll('#gallery .tile')].find((t) => t.querySelector('img') && !t.querySelector('video')).click()`);
     await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .lb-photo')?.complete && !!document.querySelector('.fancybox__slide.is-selected .lb-photo')?.src`, 10000);
-    const w = await page.ev(`+document.querySelector('.fancybox__slide.is-selected .lb-photo').currentSrc.match(/\\/(\\d+)\\.\\w+/)?.[1]`);
+    // The grid's image shows at once; the screen-matched width replaces it when loaded.
+    const width = `+document.querySelector('.fancybox__slide.is-selected .lb-photo').currentSrc.match(/\\/(\\d+)\\.\\w+/)?.[1]`;
+    await page.waitFor(`(${width}) >= 1200`, 8000).catch(() => {});
+    const w = await page.ev(width);
     assert(w >= 1200 && w <= 2400, `lightbox photo width ${w}`);
     await page.ev(`Fancybox.close()`);
   }],

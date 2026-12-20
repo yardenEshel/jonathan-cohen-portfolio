@@ -62,6 +62,17 @@ function videoTile(item, box) {
     <img class="tile-poster" loading="lazy" alt="" src="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}">`;
 }
 
+// ---------- diagnostics ----------
+
+// Playback problems on visitors' phones go to the site Worker's log (wrangler tail), so failures
+// that only happen on a real device can be seen. No personal data: event name, item id, browser.
+function report(event, data = {}) {
+  try {
+    const body = JSON.stringify({ event, ...data, ua: navigator.userAgent, vw: innerWidth, vh: innerHeight });
+    if (!navigator.sendBeacon?.("/api/log", body)) fetch("/api/log", { method: "POST", body, keepalive: true }).catch(() => {});
+  } catch {}
+}
+
 // ---------- video playback (HLS adaptive or plain MP4) ----------
 
 const hlsInstances = new Map();
@@ -80,6 +91,23 @@ function attachVideo(video, item, { grid = true } = {}) {
       startLevel: 0,
       testBandwidth: false,
       maxBufferLength: grid ? 8 : 30, // grid loops buffer less to save data
+    });
+    let recoveries = 0;
+    hls.on(Hls.Events.ERROR, (_, d) => {
+      if (!d.fatal) return;
+      report("hls-fatal", { id: item.id, type: d.type, details: d.details, recoveries });
+      if (recoveries++ < 2) {
+        if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+        else hls.startLoad();
+        return;
+      }
+      // hls.js gave up: hand the stream to the browser's own HLS player where there is one (Safari).
+      hls.destroy();
+      hlsInstances.delete(video);
+      if (video.canPlayType("application/vnd.apple.mpegurl")) {
+        video.src = v.hls;
+        video.play().catch(() => {});
+      }
     });
     hls.loadSource(v.hls);
     hls.attachMedia(video);
@@ -137,10 +165,25 @@ function setupGridVideos(grid, items) {
 
 // ---------- lightbox ----------
 
+// The area the viewer can use. visualViewport is correct right after an iPhone rotation,
+// when innerWidth/innerHeight can still report the old orientation.
+function viewport() {
+  const v = window.visualViewport;
+  return { w: v ? v.width : innerWidth, h: v ? v.height : innerHeight };
+}
+
+// A phone held sideways: every pixel goes to the picture and the controls float over it.
+function compact() {
+  const { w, h } = viewport();
+  return w > h && h < 520;
+}
+
 // Fit the complete saved composition inside the available viewport.
 function frameSize(item) {
   const r = ratio(item);
-  const w = Math.min(Math.max(1, window.innerWidth - 16), Math.max(1, window.innerHeight - 112) * r);
+  const { w: vw, h: vh } = viewport();
+  const tight = compact();
+  const w = Math.min(Math.max(1, vw - (tight ? 0 : 16)), Math.max(1, vh - (tight ? 0 : 112)) * r);
   return { w, h: w / r };
 }
 
@@ -159,7 +202,9 @@ function slidesFor(items) {
       : `<div class="lb-photo-content"><img class="lb-photo" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item.crop)}"></div>`;
     return {
       type: "html",
-      html: `<div class="crop-frame lb-frame">${media}</div>${video ? '<button class="lb-play" hidden>Play</button><button class="lb-toggle" hidden>Pause</button>' : ''}`,
+      html: `<div class="crop-frame lb-frame">${media}${video ? '<span class="lb-status" hidden></span>' : ""}</div>${video
+        ? '<div class="lb-controls"><button class="lb-play" hidden>Play</button><button class="lb-toggle" hidden>Pause</button><button class="lb-vfs" hidden>Full screen</button></div>'
+        : ""}`,
       caption: esc(item.title),
       itemRef: item,
     };
@@ -171,10 +216,17 @@ function openLightbox(items, startIndex, gridVideos, grid) {
   gridVideos.forEach(releaseVideo);
   let active = null;
   let cleanup = () => {};
-  const resize = () => {
+  const fit = () => {
+    document.body.classList.toggle("lb-compact", compact());
     if (active) { sizeFrame(active.frame, active.item); active.upgrade?.(active.scale || 1); }
   };
+  // iOS reports the new size in steps after a rotation: fit now and once more when it settles.
+  let settle = 0;
+  const resize = () => { fit(); clearTimeout(settle); settle = setTimeout(fit, 350); };
+  fit();
   window.addEventListener("resize", resize);
+  window.addEventListener("orientationchange", resize);
+  window.visualViewport?.addEventListener("resize", resize);
 
   function stop() {
     cleanup();
@@ -184,7 +236,10 @@ function openLightbox(items, startIndex, gridVideos, grid) {
   }
 
   function select(fb, slide) {
-    if (!slide || !slide.el || active?.slide === slide) return;
+    // Fancybox rebuilds slide elements when the screen size changes (rotation, Safari's toolbar
+    // sliding in/out). A rebuilt slide is empty, so it is set up again, resuming the video.
+    if (!slide || !slide.el || (active?.slide === slide && active.frame.isConnected)) return;
+    const resumeAt = active?.slide === slide && active.video ? active.video.currentTime : 0;
     stop();
     const frame = slide.el.querySelector(".lb-frame");
     if (!frame) return;
@@ -202,17 +257,53 @@ function openLightbox(items, startIndex, gridVideos, grid) {
       toggle.hidden = true;
       toggle.textContent = "Pause";
       poster.src = tile?.querySelector(".tile-poster")?.currentSrc || item.video.posterSmall || item.video.poster;
+      const status = frame.querySelector(".lb-status");
+      const vfs = slide.el.querySelector(".lb-vfs");
       let alive = true;
+      let shown = false;
+      const opened = performance.now();
+      const say = (text) => { status.textContent = text; status.hidden = !text; };
+      say("");
+      // iPhone has no page fullscreen; its own video player does fullscreen with rotation.
+      vfs.hidden = !(video.webkitEnterFullscreen && !document.fullscreenEnabled);
+      vfs.onclick = () => { try { video.webkitEnterFullscreen(); } catch (e) { report("vfs-failed", { id: item.id, error: String(e) }); } };
       const presented = () => {
         if (!alive) return;
+        shown = true;
+        say("");
         poster.hidden = true;
         play.hidden = true;
         toggle.hidden = false;
+        const ms = Math.round(performance.now() - opened);
+        if (ms > 4000) report("slow-start", { id: item.id, ms });
       };
       const cancelFrame = afterVideoFrame(video, presented);
+      // Only after a real wait: a quick start should not flash any text.
+      const slowTimer = setTimeout(() => { if (alive && !shown && play.hidden) say("Loading video…"); }, 2500);
+      const giveUpTimer = setTimeout(() => {
+        if (alive && !shown) report("no-frame-15s", { id: item.id, rs: video.readyState, ns: video.networkState, paused: video.paused, hls: hlsInstances.has(video) });
+      }, 15000);
+      const onError = () => {
+        if (!alive || !video.getAttribute("src") && !hlsInstances.has(video)) return;
+        report("video-error", { id: item.id, code: video.error?.code, message: video.error?.message });
+        say("This video couldn't play.");
+        play.textContent = "Try again";
+        play.hidden = false;
+        toggle.hidden = true;
+      };
+      video.addEventListener("error", onError);
       const start = () => {
+        say("");
+        play.textContent = "Play";
+        if (video.error) releaseVideo(video);
         attachVideo(video, item, { grid: false });
-        video.play().catch(() => { if (alive) { play.hidden = false; toggle.hidden = true; } });
+        video.play().catch((e) => {
+          if (!alive) return;
+          report("play-rejected", { id: item.id, name: e?.name });
+          say("");
+          play.hidden = false;
+          toggle.hidden = true;
+        });
       };
       const onTouchStart = (e) => { video._touchStart = e.touches[0].clientX; };
       const onTouchEnd = (e) => {
@@ -223,6 +314,9 @@ function openLightbox(items, startIndex, gridVideos, grid) {
       frame.addEventListener("touchend", onTouchEnd, { passive: true });
       cleanup = () => {
         alive = false;
+        clearTimeout(slowTimer);
+        clearTimeout(giveUpTimer);
+        video.removeEventListener("error", onError);
         cancelFrame();
         frame.removeEventListener("touchstart", onTouchStart);
         frame.removeEventListener("touchend", onTouchEnd);
@@ -232,6 +326,7 @@ function openLightbox(items, startIndex, gridVideos, grid) {
         if (video.paused) { video.play().catch(() => {}); toggle.textContent = "Pause"; }
         else { video.pause(); toggle.textContent = "Play"; }
       };
+      if (resumeAt > 0) video.addEventListener("loadedmetadata", () => { video.currentTime = resumeAt; }, { once: true });
       start();
       return;
     }
@@ -260,17 +355,27 @@ function openLightbox(items, startIndex, gridVideos, grid) {
     cleanup = setupPhotoZoom(frame, img, upgrade, fb);
   }
 
+  const sync = (fb) => {
+    const slide = fb.getSlide?.();
+    if (slide?.el?.querySelector(".lb-frame")) select(fb, slide);
+  };
+
   Fancybox.show(slidesFor(items), {
     startIndex,
     Carousel: { touch: false },
     on: {
-      done: (fb, slide) => { if (slide.el?.classList.contains("is-selected") || fb.getSlide() === slide) select(fb, slide); },
+      // Set up whichever slide is current; every event that might be the first moment it exists asks.
+      done: (fb) => sync(fb),
+      reveal: (fb) => sync(fb),
+      "Carousel.settle": (fb) => sync(fb),
       'Carousel.change': (fb) => {
         const slide = fb.getSlide();
         if (slide?.el?.querySelector(".lb-frame")) select(fb, slide);
         else stop();
       },
       ready: (fb) => {
+        requestAnimationFrame(() => sync(fb));
+        setTimeout(() => sync(fb), 500);
         if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
           const button = document.createElement("button");
           button.className = "lb-fullscreen";
@@ -284,7 +389,11 @@ function openLightbox(items, startIndex, gridVideos, grid) {
       },
       close: () => {
         stop();
+        clearTimeout(settle);
         window.removeEventListener("resize", resize);
+        window.removeEventListener("orientationchange", resize);
+        window.visualViewport?.removeEventListener("resize", resize);
+        document.body.classList.remove("lb-compact");
         document.body.classList.remove("lb-open");
         gridVideos.forEach((v) => {
           const rect = v.getBoundingClientRect();

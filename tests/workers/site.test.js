@@ -77,6 +77,14 @@ describe("site worker", () => {
     await again.arrayBuffer();
   });
 
+  it("POST /api/log accepts a small client report and rejects big ones", async () => {
+    const ok = await SELF.fetch("https://x/api/log", { method: "POST", body: JSON.stringify({ event: "video-error", id: "v-1" }) });
+    expect(ok.status).toBe(204);
+    const big = await SELF.fetch("https://x/api/log", { method: "POST", body: "x".repeat(5000) });
+    expect(big.status).toBe(413);
+    await big.arrayBuffer();
+  });
+
   it("GET /media missing key is 404", async () => {
     const res = await SELF.fetch("https://x/media/photos/nope/1.jpg");
     expect(res.status).toBe(404);

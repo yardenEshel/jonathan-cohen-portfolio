@@ -72,7 +72,7 @@
   background: transparent;
   max-width: none;
 }
-.lb-play, .lb-toggle, .lb-fullscreen {
+.lb-play, .lb-toggle, .lb-vfs, .lb-fullscreen {
   color: white;
   background: #333;
   border: 1px solid #777;
@@ -80,7 +80,29 @@
   padding: 8px 14px;
   cursor: pointer;
 }
-.lb-play, .lb-toggle { display: block; margin: 8px auto 0; }
+.lb-controls { display: flex; justify-content: center; gap: 8px; margin-top: 8px; }
+.lb-vfs[hidden] { display: none; }
+.lb-status {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  padding: 4px 10px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.6);
+  color: white;
+  font-size: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.lb-status[hidden] { display: none; }
+.fancybox__content:has(.lb-frame) { position: relative; }
+/* Phone held sideways: the picture gets the whole screen; controls float over its bottom edge. */
+.lb-compact .fancybox__slide { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.lb-compact .fancybox__caption { display: none; }
+.lb-compact .lb-controls { position: absolute; left: 0; right: 0; bottom: max(10px, env(safe-area-inset-bottom)); margin: 0; z-index: 3; }
+.lb-compact .lb-play, .lb-compact .lb-toggle, .lb-compact .lb-vfs { background: rgba(0, 0, 0, 0.55); }
 .lb-fullscreen {
   position: absolute;
   z-index: 10;
