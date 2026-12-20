@@ -1,11 +1,23 @@
 // Gallery: justified rows of photos + videos, rendered from MEDIA_URL (the site Worker's API,
 // which lists ready + visible items in the order set in the admin). Media paths are served from /media/*.
+//
+// Loading order: the grid is still images only, top rows first (eager + high priority), the rest
+// lazy as they come near the screen. A video tile shows its first-frame still and, once on screen,
+// a ~3 s silent preview loop. No streaming happens until a video is opened.
+//
+// Viewer: PhotoSwipe (MIT). Photos open instantly from the tile's image, then the sharp version loads.
+// On iPhone a video opens in iOS's own full-screen player; elsewhere it plays inside the viewer.
+import PhotoSwipeLightbox from "./vendor/photoswipe/photoswipe-lightbox.esm.min.js";
+
 const MEDIA_URL = "/api/media";
+const HLS_JS = "https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js";
 
 const FORMATS = [
   { ext: "avif", type: "image/avif" },
   { ext: "webp", type: "image/webp" },
 ];
+
+const { ratio, cropStyle, drawnWidth, justify } = globalThis.GalleryLayout;
 
 // ---------- helpers ----------
 
@@ -13,22 +25,26 @@ const FORMATS = [
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-const { ratio, cropStyle, drawnWidth, fitCrop, justify } = GalleryLayout;
-
 // Photo URL for a given width + format (files written by tools/build_media.py).
-function photoUrl(item, w, ext) {
-  return `${item.photo.base}/${w}.${ext}`;
+const photoUrl = (item, w, ext) => `${item.photo.base}/${w}.${ext}`;
+const srcset = (item, ext) => item.photo.widths.map((w) => `${photoUrl(item, w, ext)} ${w}w`).join(", ");
+
+// Problems on visitors' phones go to the site Worker's log (`wrangler tail`), so failures that only
+// happen on a real device can be seen. No personal data: event name, item id, browser, screen size.
+function report(event, data = {}) {
+  try {
+    const body = JSON.stringify({ event, ...data, ua: navigator.userAgent, vw: innerWidth, vh: innerHeight });
+    if (!navigator.sendBeacon?.("/api/log", body)) fetch("/api/log", { method: "POST", body, keepalive: true }).catch(() => {});
+  } catch {}
 }
 
-function photoWidths(item) {
-  return item.photo.widths;
-}
+// iPhone: no full-screen API for page elements, but every <video> can open iOS's own player.
+const IOS_NATIVE_PLAYER = !document.fullscreenEnabled && !document.webkitFullscreenEnabled &&
+  typeof HTMLVideoElement.prototype.webkitEnterFullscreen === "function";
 
-function srcset(item, ext) {
-  return photoWidths(item).map((w) => `${photoUrl(item, w, ext)} ${w}w`).join(", ");
-}
+const NATIVE_HLS = !!document.createElement("video").canPlayType("application/vnd.apple.mpegurl");
 
-// ---------- justified layout ----------
+// ---------- grid ----------
 
 function caption(item) {
   if (!item.title) return "";
@@ -39,9 +55,10 @@ function caption(item) {
     </figcaption>`;
 }
 
+const loadingAttrs = (eager) => (eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"');
+
 function photoTile(item, box, eager) {
   const sizes = `${drawnWidth(box.crop, box.w)}px`;
-  const loading = eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"';
   const sources = FORMATS.map(
     (f) => `<source type="${f.type}" srcset="${esc(srcset(item, f.ext))}" sizes="${sizes}">`
   ).join("");
@@ -49,449 +66,294 @@ function photoTile(item, box, eager) {
     <picture>
       ${sources}
       <img src="${esc(photoUrl(item, 1200, "jpg"))}" srcset="${esc(srcset(item, "jpg"))}" sizes="${sizes}"
-           alt="${esc(item.title || "Aerial photo")}" ${loading} decoding="async" class="tile-media"
+           alt="${esc(item.title || "Aerial photo")}" ${loadingAttrs(eager)} decoding="async" class="tile-media"
            style="${cropStyle(box.crop)}">
     </picture>`;
 }
 
-function videoTile(item, box) {
+function videoTile(item, box, eager) {
   const v = item.video;
+  const still = v.posterSmall || v.poster;
+  // The preview (if this video has one) sits under the still and is only revealed once it shows frames.
+  const preview = v.preview
+    ? `<video class="tile-preview" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback
+              aria-hidden="true" data-src="${esc(v.preview)}" style="${cropStyle(box.crop)}"></video>`
+    : "";
   return `
-    <video class="tile-media" muted loop playsinline preload="none" disablepictureinpicture
-           poster="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}"></video>
-    <img class="tile-poster" loading="lazy" alt="" src="${esc(v.posterSmall || v.poster)}" style="${cropStyle(box.crop)}">`;
+    ${preview}
+    <img class="tile-media tile-still" alt="${esc(item.title || "Aerial video")}" src="${esc(still)}" ${loadingAttrs(eager)}
+         decoding="async" style="${cropStyle(box.crop)}">
+    <span class="tile-play" aria-hidden="true"></span>`;
 }
 
-// ---------- diagnostics ----------
-
-// Playback problems on visitors' phones go to the site Worker's log (wrangler tail), so failures
-// that only happen on a real device can be seen. No personal data: event name, item id, browser.
-function report(event, data = {}) {
-  try {
-    const body = JSON.stringify({ event, ...data, ua: navigator.userAgent, vw: innerWidth, vh: innerHeight });
-    if (!navigator.sendBeacon?.("/api/log", body)) fetch("/api/log", { method: "POST", body, keepalive: true }).catch(() => {});
-  } catch {}
-}
-
-// ---------- video playback (HLS adaptive or plain MP4) ----------
-
-const hlsInstances = new Map();
-
-// Attach a source. HLS + capLevelToPlayerSize = highest resolution the element
-// actually needs on this screen (device pixel ratio included), adjusted for bandwidth.
-function attachVideo(video, item, { grid = true } = {}) {
-  if (video.dataset.attached) return;
-  video.dataset.attached = "1";
-  const v = item.video;
-  if (v.hls && window.Hls && Hls.isSupported()) {
-    const hls = new Hls({
-      capLevelToPlayerSize: true,
-      // Play the lowest rendition's first segment instead of discarding it as a speed test;
-      // ABR steps up once frames are showing. Avoids a long blank start on phone connections.
-      startLevel: 0,
-      testBandwidth: false,
-      maxBufferLength: grid ? 8 : 30, // grid loops buffer less to save data
-    });
-    let recoveries = 0;
-    hls.on(Hls.Events.ERROR, (_, d) => {
-      if (!d.fatal) return;
-      report("hls-fatal", { id: item.id, type: d.type, details: d.details, recoveries });
-      if (recoveries++ < 2) {
-        if (d.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-        else hls.startLoad();
-        return;
-      }
-      // hls.js gave up: hand the stream to the browser's own HLS player where there is one (Safari).
-      hls.destroy();
-      hlsInstances.delete(video);
-      if (video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = v.hls;
-        video.play().catch(() => {});
-      }
-    });
-    hls.loadSource(v.hls);
-    hls.attachMedia(video);
-    hlsInstances.set(video, hls);
-  } else if (v.hls && video.canPlayType("application/vnd.apple.mpegurl")) {
-    video.src = v.hls; // Safari / iOS: native HLS, adapts on its own
-  }
-}
-
-// Keep the still over the player until a frame reaches the compositor.
-function afterVideoFrame(video, callback) {
-  let id;
-  const onPlaying = () => {
-    if (video.requestVideoFrameCallback) id = video.requestVideoFrameCallback(callback);
-    else requestAnimationFrame(() => requestAnimationFrame(callback));
-  };
-  video.addEventListener("playing", onPlaying, { once: true });
-  return () => {
-    video.removeEventListener("playing", onPlaying);
-    if (id != null) video.cancelVideoFrameCallback(id);
-  };
-}
-
-function playGridVideo(video, item) {
-  const poster = video.parentElement.querySelector(".tile-poster");
-  if (video.dataset.playPending || !video.paused) return;
-  video.dataset.playPending = "1";
-  video._cancelFrame = afterVideoFrame(video, () => { poster.hidden = true; });
-  attachVideo(video, item);
-  video.play().catch(() => {}).finally(() => { delete video.dataset.playPending; });
-}
-
-function setupGridVideos(grid, items) {
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const videos = [...grid.querySelectorAll("video")];
-  const itemOf = (el) => items[Number(el.closest(".tile").dataset.index)];
-
-  // Load + play only while crossing the middle band (central 30%) of the screen; no preloading,
-  // so off-screen clips never compete with the one being watched on a phone connection.
-  const player = new IntersectionObserver(
-    (entries) =>
-      entries.forEach(({ isIntersecting, target }) => {
-        if (isIntersecting && !reduceMotion && !document.hidden && !document.body.classList.contains("lb-open")) {
-          playGridVideo(target, itemOf(target));
-        } else {
-          target.pause();
-        }
-      }),
-    { rootMargin: "-35% 0px -35% 0px", threshold: 0 }
-  );
-
-  videos.forEach((v) => player.observe(v));
-  return videos;
-}
-
-// ---------- lightbox ----------
-
-// The area the viewer can use. visualViewport is correct right after an iPhone rotation,
-// when innerWidth/innerHeight can still report the old orientation.
-function viewport() {
-  const v = window.visualViewport;
-  return { w: v ? v.width : innerWidth, h: v ? v.height : innerHeight };
-}
-
-// A phone held sideways: every pixel goes to the picture and the controls float over it.
-function compact() {
-  const { w, h } = viewport();
-  return w > h && h < 520;
-}
-
-// Fit the complete saved composition inside the available viewport.
-function frameSize(item) {
-  const r = ratio(item);
-  const { w: vw, h: vh } = viewport();
-  const tight = compact();
-  const w = Math.min(Math.max(1, vw - (tight ? 0 : 16)), Math.max(1, vh - (tight ? 0 : 112)) * r);
-  return { w, h: w / r };
-}
-
-function sizeFrame(frame, item) {
-  const { w, h } = frameSize(item);
-  frame.style.width = w + "px";
-  frame.style.height = h + "px";
-}
-
-function slidesFor(items) {
-  return items.map((item) => {
-    const video = item.type === "video";
-    const media = video
-      ? `<video class="lb-video" muted loop playsinline preload="none" style="${cropStyle(item.crop)}"></video>
-         <img class="lb-poster" alt="" style="${cropStyle(item.crop)}">`
-      : `<div class="lb-photo-content"><img class="lb-photo" alt="${esc(item.title || "Aerial photo")}" style="${cropStyle(item.crop)}"></div>`;
-    return {
-      type: "html",
-      html: `<div class="crop-frame lb-frame">${media}${video ? '<span class="lb-status" hidden></span>' : ""}</div>${video
-        ? '<div class="lb-controls"><button class="lb-play" hidden>Play</button><button class="lb-toggle" hidden>Pause</button><button class="lb-vfs" hidden>Full screen</button></div>'
-        : ""}`,
-      caption: esc(item.title),
-      itemRef: item,
-    };
-  });
-}
-
-function openLightbox(items, startIndex, gridVideos, grid) {
-  document.body.classList.add("lb-open");
-  gridVideos.forEach(releaseVideo);
-  let active = null;
-  let cleanup = () => {};
-  const fit = () => {
-    document.body.classList.toggle("lb-compact", compact());
-    if (active) { sizeFrame(active.frame, active.item); active.upgrade?.(active.scale || 1); }
-  };
-  // iOS reports the new size in steps after a rotation: fit now and once more when it settles.
-  let settle = 0;
-  const resize = () => { fit(); clearTimeout(settle); settle = setTimeout(fit, 350); };
-  fit();
-  window.addEventListener("resize", resize);
-  window.addEventListener("orientationchange", resize);
-  window.visualViewport?.addEventListener("resize", resize);
-
-  function stop() {
-    cleanup();
-    cleanup = () => {};
-    if (active?.video) releaseVideo(active.video);
-    active = null;
-  }
-
-  function select(fb, slide) {
-    // Fancybox rebuilds slide elements when the screen size changes (rotation, Safari's toolbar
-    // sliding in/out). A rebuilt slide is empty, so it is set up again, resuming the video.
-    if (!slide || !slide.el || (active?.slide === slide && active.frame.isConnected)) return;
-    const resumeAt = active?.slide === slide && active.video ? active.video.currentTime : 0;
-    stop();
-    const frame = slide.el.querySelector(".lb-frame");
-    if (!frame) return;
-    const item = slide.itemRef;
-    const tile = grid.querySelector(`[data-index="${items.indexOf(item)}"]`);
-    const video = frame.querySelector("video");
-    active = { frame, item, slide, video };
-    sizeFrame(frame, item);
-    if (video) {
-      const poster = frame.querySelector(".lb-poster");
-      const play = slide.el.querySelector(".lb-play");
-      const toggle = slide.el.querySelector(".lb-toggle");
-      poster.hidden = false;
-      play.hidden = true;
-      toggle.hidden = true;
-      toggle.textContent = "Pause";
-      poster.src = tile?.querySelector(".tile-poster")?.currentSrc || item.video.posterSmall || item.video.poster;
-      const status = frame.querySelector(".lb-status");
-      const vfs = slide.el.querySelector(".lb-vfs");
-      let alive = true;
-      let shown = false;
-      const opened = performance.now();
-      const say = (text) => { status.textContent = text; status.hidden = !text; };
-      say("");
-      // iPhone has no page fullscreen; its own video player does fullscreen with rotation.
-      vfs.hidden = !(video.webkitEnterFullscreen && !document.fullscreenEnabled);
-      vfs.onclick = () => { try { video.webkitEnterFullscreen(); } catch (e) { report("vfs-failed", { id: item.id, error: String(e) }); } };
-      const presented = () => {
-        if (!alive) return;
-        shown = true;
-        say("");
-        poster.hidden = true;
-        play.hidden = true;
-        toggle.hidden = false;
-        const ms = Math.round(performance.now() - opened);
-        if (ms > 4000) report("slow-start", { id: item.id, ms });
-      };
-      const cancelFrame = afterVideoFrame(video, presented);
-      // Only after a real wait: a quick start should not flash any text.
-      const slowTimer = setTimeout(() => { if (alive && !shown && play.hidden) say("Loading video…"); }, 2500);
-      const giveUpTimer = setTimeout(() => {
-        if (alive && !shown) report("no-frame-15s", { id: item.id, rs: video.readyState, ns: video.networkState, paused: video.paused, hls: hlsInstances.has(video) });
-      }, 15000);
-      const onError = () => {
-        if (!alive || !video.getAttribute("src") && !hlsInstances.has(video)) return;
-        report("video-error", { id: item.id, code: video.error?.code, message: video.error?.message });
-        say("This video couldn't play.");
-        play.textContent = "Try again";
-        play.hidden = false;
-        toggle.hidden = true;
-      };
-      video.addEventListener("error", onError);
-      const start = () => {
-        say("");
-        play.textContent = "Play";
-        if (video.error) releaseVideo(video);
-        attachVideo(video, item, { grid: false });
-        video.play().catch((e) => {
-          if (!alive) return;
-          report("play-rejected", { id: item.id, name: e?.name });
-          say("");
-          play.hidden = false;
-          toggle.hidden = true;
-        });
-      };
-      const onTouchStart = (e) => { video._touchStart = e.touches[0].clientX; };
-      const onTouchEnd = (e) => {
-        const dx = e.changedTouches[0].clientX - video._touchStart;
-        if (Math.abs(dx) > 65) dx < 0 ? fb.next() : fb.prev();
-      };
-      frame.addEventListener("touchstart", onTouchStart, { passive: true });
-      frame.addEventListener("touchend", onTouchEnd, { passive: true });
-      cleanup = () => {
-        alive = false;
-        clearTimeout(slowTimer);
-        clearTimeout(giveUpTimer);
-        video.removeEventListener("error", onError);
-        cancelFrame();
-        frame.removeEventListener("touchstart", onTouchStart);
-        frame.removeEventListener("touchend", onTouchEnd);
-      };
-      play.onclick = start;
-      toggle.onclick = () => {
-        if (video.paused) { video.play().catch(() => {}); toggle.textContent = "Pause"; }
-        else { video.pause(); toggle.textContent = "Play"; }
-      };
-      if (resumeAt > 0) video.addEventListener("loadedmetadata", () => { video.currentTime = resumeAt; }, { once: true });
-      start();
-      return;
+// Silent previews: fetched and played only while the tile is on screen, never on Save-Data or
+// reduced motion. The still stays on top until the preview has a frame to show.
+function setupPreviews(grid) {
+  const videos = [...grid.querySelectorAll(".tile-preview")];
+  if (!videos.length || matchMedia("(prefers-reduced-motion: reduce)").matches || navigator.connection?.saveData) return;
+  const io = new IntersectionObserver((entries) => {
+    for (const { isIntersecting, target: video } of entries) {
+      if (!isIntersecting || document.hidden || viewerOpen) { video.pause(); continue; }
+      if (!video.src) video.src = video.dataset.src;
+      video.play().then(() => {
+        const reveal = () => video.closest(".tile").classList.add("is-previewing");
+        if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(reveal);
+        else requestAnimationFrame(reveal);
+      }).catch(() => {});
     }
-    const img = frame.querySelector(".lb-photo");
-    const tileImg = tile?.querySelector("img");
-    const widths = photoWidths(item);
-    const upgrade = (scale) => {
-      if (active?.slide === slide) active.scale = scale;
-      const need = drawnWidth(item.crop, frameSize(item).w) * (window.devicePixelRatio || 1) * scale;
-      const width = widths.find((w) => w >= need) || widths.at(-1);
-      if (Number(img.dataset.width || 0) >= width) return;
-      const next = new Image();
-      next.onload = () => {
-        if (Number(img.dataset.width || 0) < width) {
-          img.src = next.src;
-          img.dataset.width = width;
-        }
-      };
-      next.src = photoUrl(item, width, "webp");
-    };
-    img.src = tileImg?.currentSrc || photoUrl(item, widths[0], "webp");
-    const match = img.src.match(/\/(\d+)\.\w+(?:\?|$)/);
-    img.dataset.width = match?.[1] || 0;
-    active.upgrade = upgrade;
-    upgrade(1);
-    cleanup = setupPhotoZoom(frame, img, upgrade, fb);
-  }
-
-  const sync = (fb) => {
-    const slide = fb.getSlide?.();
-    if (slide?.el?.querySelector(".lb-frame")) select(fb, slide);
-  };
-
-  Fancybox.show(slidesFor(items), {
-    startIndex,
-    Carousel: { touch: false },
-    on: {
-      // Set up whichever slide is current; every event that might be the first moment it exists asks.
-      done: (fb) => sync(fb),
-      reveal: (fb) => sync(fb),
-      "Carousel.settle": (fb) => sync(fb),
-      'Carousel.change': (fb) => {
-        const slide = fb.getSlide();
-        if (slide?.el?.querySelector(".lb-frame")) select(fb, slide);
-        else stop();
-      },
-      ready: (fb) => {
-        requestAnimationFrame(() => sync(fb));
-        setTimeout(() => sync(fb), 500);
-        if (document.fullscreenEnabled && document.documentElement.requestFullscreen) {
-          const button = document.createElement("button");
-          button.className = "lb-fullscreen";
-          button.textContent = "Fullscreen";
-          button.onclick = () => {
-            if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-            else fb.container.requestFullscreen().catch(() => {});
-          };
-          fb.container.append(button);
-        }
-      },
-      close: () => {
-        stop();
-        clearTimeout(settle);
-        window.removeEventListener("resize", resize);
-        window.removeEventListener("orientationchange", resize);
-        window.visualViewport?.removeEventListener("resize", resize);
-        document.body.classList.remove("lb-compact");
-        document.body.classList.remove("lb-open");
-        gridVideos.forEach((v) => {
-          const rect = v.getBoundingClientRect();
-          if (!document.hidden && rect.top < innerHeight * 0.65 && rect.bottom > innerHeight * 0.35 &&
-              !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-            playGridVideo(v, items[Number(v.closest(".tile").dataset.index)]);
-          }
-        });
-      },
-    },
-  });
+  }, { threshold: 0.2 });
+  videos.forEach((v) => io.observe(v));
+  previewObserver = { pauseAll: () => videos.forEach((v) => v.pause()), resume: () => videos.forEach((v) => { io.unobserve(v); io.observe(v); }) };
 }
 
-function releaseVideo(video) {
+let previewObserver = { pauseAll() {}, resume() {} };
+let viewerOpen = false;
+
+// ---------- video playback ----------
+
+let hlsLoader = null;
+function loadHls() {
+  hlsLoader ||= new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = HLS_JS;
+    s.onload = () => resolve(window.Hls);
+    s.onerror = () => { hlsLoader = null; reject(new Error("hls.js failed to load")); };
+    document.head.append(s);
+  });
+  return hlsLoader;
+}
+
+// Attach a stream: the browser's own HLS where it has it (Safari), hls.js elsewhere.
+async function attachStream(video, item) {
+  const url = item.video.hls;
+  if (NATIVE_HLS) { video.src = url; return null; }
+  const Hls = await loadHls();
+  if (!Hls.isSupported()) { video.src = url; return null; }
+  const hls = new Hls({ capLevelToPlayerSize: true, startLevel: 0, testBandwidth: false });
+  let recoveries = 0;
+  hls.on(Hls.Events.ERROR, (_, d) => {
+    if (!d.fatal) return;
+    report("hls-fatal", { id: item.id, type: d.type, details: d.details, recoveries });
+    if (recoveries++ < 2) return d.type === Hls.ErrorTypes.MEDIA_ERROR ? hls.recoverMediaError() : hls.startLoad();
+  });
+  hls.loadSource(url);
+  hls.attachMedia(video);
+  return hls;
+}
+
+function detachStream(video, hls) {
   video.pause();
-  video._cancelFrame?.();
-  const poster = video.parentElement?.querySelector(".tile-poster");
-  if (poster) poster.hidden = false;
-  const hls = hlsInstances.get(video);
-  if (hls) { hls.destroy(); hlsInstances.delete(video); }
+  hls?.destroy();
   video.removeAttribute("src");
-  delete video.dataset.attached;
   video.load();
 }
 
-// Pointer gestures work on both cropped and uncropped compositions.
-function setupPhotoZoom(frame, img, upgrade, fb) {
-  const content = frame.querySelector(".lb-photo-content");
-  const points = new Map();
-  let scale = 1, x = 0, y = 0, previous = null, lastTap = 0, down = null;
-  const clamp = () => {
-    const mx = frame.clientWidth * (scale - 1) / 2;
-    const my = frame.clientHeight * (scale - 1) / 2;
-    x = Math.max(-mx, Math.min(mx, x));
-    y = Math.max(-my, Math.min(my, y));
-    content.style.transform = `translate(${x}px,${y}px) scale(${scale})`;
-    upgrade(scale);
-  };
-  const state = () => {
-    const p = [...points.values()];
-    return p.length > 1
-      ? { x: (p[0].x + p[1].x) / 2, y: (p[0].y + p[1].y) / 2, d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) }
-      : p.length ? { ...p[0], d: 0 } : null;
-  };
-  const zoomAt = (next, px, py) => {
-    const r = frame.getBoundingClientRect();
-    const dx = px - r.left - r.width / 2, dy = py - r.top - r.height / 2;
-    const n = Math.max(1, Math.min(5, next));
-    x = dx - (dx - x) * n / scale;
-    y = dy - (dy - y) * n / scale;
-    scale = n;
-  };
-  const onDown = (e) => {
-    if (e.target.closest("button")) return;
-    frame.setPointerCapture(e.pointerId);
-    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (points.size === 1) down = { x: e.clientX, y: e.clientY, time: Date.now() };
-    else down = null;
-    previous = state();
-  };
-  const onMove = (e) => {
-    if (!points.has(e.pointerId)) return;
-    points.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    const current = state();
-    if (current && previous) {
-      if (current.d && previous.d) zoomAt(scale * current.d / previous.d, previous.x, previous.y);
-      if (scale > 1) { x += current.x - previous.x; y += current.y - previous.y; }
-      clamp();
+// iPhone: one shared <video> without `playsinline`. play() inside the tap opens iOS's full-screen
+// player, which handles loading, rotation, scrubbing and closing itself. In-app browsers that play
+// inline instead (some allow it) get the same video in a full-screen overlay with a close button.
+let native = null;
+function closeNative() {
+  if (!native) return;
+  detachStream(native.video, null);
+  native.overlay.hidden = true;
+}
+function playNative(item) {
+  if (!native) {
+    const overlay = document.createElement("div");
+    overlay.className = "native-overlay";
+    overlay.hidden = true;
+    const video = document.createElement("video");
+    video.controls = true;
+    video.preload = "auto";
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "native-close";
+    close.setAttribute("aria-label", "Close video");
+    close.textContent = "×";
+    close.onclick = closeNative;
+    overlay.append(video, close);
+    document.body.append(overlay);
+    video.addEventListener("webkitendfullscreen", closeNative);
+    video.addEventListener("error", () => video.src && report("native-error", { id: video.dataset.id, code: video.error?.code }));
+    native = { overlay, video };
+  }
+  const { overlay, video } = native;
+  overlay.hidden = false;
+  video.dataset.id = item.id;
+  video.poster = item.video.posterSmall || item.video.poster; // already cached from the grid: no black while loading
+  video.src = item.video.hls;
+  video.play().catch((e) => report("native-play-rejected", { id: item.id, name: e?.name }));
+}
+
+// ---------- viewer ----------
+
+function slideData(item, tile) {
+  const thumb = tile?.querySelector(".tile-media");
+  const msrc = thumb?.currentSrc || "";
+  if (item.type === "video") {
+    // Fit the video's own shape (its crop, if any, is applied inside the slide).
+    const w = 1600, h = Math.round(1600 / ratio(item));
+    return { type: "video", item, width: w, height: h, msrc: item.video.poster, alt: item.title || "Aerial video" };
+  }
+  const ext = photoFormat();
+  // Every photo is shown as a frame onto the full image: its crop, or the whole photo. Data size is
+  // that frame in source pixels, so fit and zoom limits are the photo's own, cropped or not.
+  const crop = item.crop || FULL_FRAME;
+  return { type: "photo", item, crop, ext, width: Math.round(item.width * crop.w), height: Math.round(item.height * crop.h), msrc, alt: item.title || "Aerial photo" };
+}
+
+const FULL_FRAME = { x: 0, y: 0, w: 1, h: 1 };
+
+// The format the browser picked for the grid (AVIF where supported), so the viewer reuses its cache.
+let format = null;
+function photoFormat() {
+  if (format) return format;
+  const src = [...document.querySelectorAll("#gallery picture img")].map((i) => i.currentSrc).find(Boolean) || "";
+  const ext = src.match(/\.(avif|webp|jpg)(\?|$)/)?.[1];
+  if (ext) format = ext === "jpg" ? "webp" : ext;
+  return ext === "avif" ? "avif" : "webp";
+}
+
+// Photo in the viewer: ask for the whole photo's drawn width (crop width / crop share) at
+// the current zoom, so srcset picks a file at least that wide for the screen's pixel density - a crop
+// is exactly as sharp as the uncropped photo at every zoom level. Only ever upgrades; the new file is
+// decoded off-screen and swapped in, so the photo never blanks or blurs while zooming.
+function sharpenCrop(box, d, cropWidth) {
+  const want = Math.ceil(cropWidth / d.crop.w);
+  if (want <= (box._sizes || 0)) return;
+  box._sizes = want;
+  const img = document.createElement("img");
+  img.alt = "";
+  img.className = "pswp-crop-full";
+  img.sizes = `${want}px`;
+  img.srcset = srcset(d.item, d.ext);
+  img.style.cssText = cropStyle(d.crop);
+  img.decode().then(() => {
+    if (box._sizes !== want) return; // a bigger one was asked for meanwhile
+    box.append(img);
+    img.classList.add("is-loaded");
+    box.querySelectorAll(".pswp-crop-full").forEach((old) => old !== img && old.remove());
+  }).catch(() => {});
+}
+
+function setupViewer(items, grid) {
+  const lightbox = new PhotoSwipeLightbox({
+    dataSource: [],
+    pswpModule: () => import("./vendor/photoswipe/photoswipe.esm.min.js"),
+    showHideAnimationType: "fade",
+    showAnimationDuration: 150,
+    hideAnimationDuration: 150,
+    bgOpacity: 1,
+    preload: [1, 1],
+    wheelToZoom: true,
+    imageClickAction: "zoom-or-close",
+    tapAction: "toggle-controls",
+    doubleTapAction: "zoom",
+    paddingFn: () => (innerWidth > innerHeight && innerHeight < 520 ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: 44, bottom: 44, left: 0, right: 0 }),
+  });
+
+  // Cropped photos and videos are custom slides; cropped photos still zoom like any photo.
+  lightbox.addFilter("isContentZoomable", (zoomable, content) => (content.data.type === "photo" ? true : zoomable));
+  lightbox.addFilter("useContentPlaceholder", (use, content) => (content.data.type ? false : use));
+
+  lightbox.on("contentLoad", (e) => {
+    const { content } = e;
+    const d = content.data;
+    if (d.type === "photo") {
+      e.preventDefault();
+      const box = document.createElement("div");
+      box.className = "pswp-crop";
+      // The tile's image shows at once; the sharp one is laid over it once decoded (see sharpenCrop).
+      const low = document.createElement("img");
+      low.alt = d.alt;
+      low.src = d.msrc || photoUrl(d.item, d.item.photo.widths[0], d.ext); // tile not loaded yet: smallest
+      low.style.cssText = cropStyle(d.crop);
+      box.append(low);
+      const fit = Math.min(innerWidth, innerHeight * (d.width / d.height));
+      sharpenCrop(box, d, fit);
+      content.element = box;
+      content.state = "loaded";
+    } else if (d.type === "video") {
+      e.preventDefault();
+      const box = document.createElement("div");
+      box.className = "pswp-video";
+      const still = document.createElement("img");
+      still.className = "pswp-video-still";
+      still.alt = "";
+      // The grid's still (cached) at once; the full-size first frame replaces it once decoded.
+      still.src = d.item.video.posterSmall || d.msrc;
+      const big = new Image();
+      big.src = d.msrc;
+      big.decode().then(() => { still.src = big.src; }).catch(() => {});
+      const video = document.createElement("video");
+      video.controls = !IOS_NATIVE_PLAYER;
+      video.playsInline = true;
+      video.muted = true;
+      video.loop = true;
+      video.preload = "none";
+      video.poster = d.msrc;
+      const play = document.createElement("button");
+      play.type = "button";
+      play.className = "pswp-video-play";
+      play.setAttribute("aria-label", "Play video");
+      play.hidden = !IOS_NATIVE_PLAYER;
+      play.onclick = () => playNative(d.item);
+      for (const el of [still, video]) el.style.cssText = cropStyle(d.item.crop);
+      box.append(video, still, play);
+      content.element = box;
+      content.state = "loaded";
     }
-    previous = current;
-  };
-  const onUp = (e) => {
-    if (!points.has(e.pointerId)) return;
-    points.delete(e.pointerId);
-    if (!points.size && down && e.type === "pointerup") {
-      const dx = e.clientX - down.x, dy = e.clientY - down.y;
-      if (scale === 1 && Math.abs(dx) > 65 && Math.abs(dy) < 65) {
-        dx < 0 ? fb.next() : fb.prev();
-      } else if (Math.hypot(dx, dy) < 12 && Date.now() - down.time < 350) {
-        if (Date.now() - lastTap < 320) {
-          zoomAt(scale > 1 ? 1 : 2.5, e.clientX, e.clientY);
-          clamp();
-          lastTap = 0;
-        } else lastTap = Date.now();
-      }
+  });
+
+  lightbox.on("contentResize", ({ content, width }) => {
+    if (content.data.type === "photo" && content.element) sharpenCrop(content.element, content.data, width);
+  });
+
+  lightbox.on("contentActivate", async ({ content }) => {
+    if (content.data.type !== "video" || IOS_NATIVE_PLAYER) return;
+    const video = content.element?.querySelector("video");
+    if (!video || video.dataset.attached) return;
+    video.dataset.attached = "1";
+    const id = content.data.item.id;
+    const still = content.element.querySelector(".pswp-video-still");
+    const reveal = () => { still.hidden = true; };
+    video.addEventListener("playing", () => (video.requestVideoFrameCallback ? video.requestVideoFrameCallback(reveal) : requestAnimationFrame(reveal)), { once: true });
+    video.addEventListener("error", () => report("video-error", { id, code: video.error?.code }));
+    try {
+      content.hls = await attachStream(video, content.data.item);
+      await video.play();
+    } catch (err) {
+      // Closing or swiping away during start-up aborts play(): expected, not worth a report.
+      if (!video.dataset.attached || !video.isConnected) return;
+      report("viewer-play", { id, name: err?.name, message: String(err?.message || err) });
     }
-    previous = state();
+  });
+
+  const release = ({ content }) => {
+    if (content.data.type !== "video") return;
+    const video = content.element?.querySelector("video");
+    if (!video?.dataset.attached) return;
+    delete video.dataset.attached;
+    detachStream(video, content.hls);
+    content.hls = null;
+    const still = content.element.querySelector(".pswp-video-still");
+    if (still) still.hidden = false;
   };
-  frame.addEventListener("pointerdown", onDown);
-  frame.addEventListener("pointermove", onMove);
-  frame.addEventListener("pointerup", onUp);
-  frame.addEventListener("pointercancel", onUp);
-  return () => {
-    frame.removeEventListener("pointerdown", onDown);
-    frame.removeEventListener("pointermove", onMove);
-    frame.removeEventListener("pointerup", onUp);
-    frame.removeEventListener("pointercancel", onUp);
+  lightbox.on("contentDeactivate", release);
+  lightbox.on("contentDestroy", release);
+
+  // While open: previews pause, and the page behind is black (Safari's landscape side margins show it).
+  lightbox.on("beforeOpen", () => { viewerOpen = true; previewObserver.pauseAll(); document.documentElement.classList.add("viewer-open"); });
+  lightbox.on("destroy", () => { viewerOpen = false; previewObserver.resume(); document.documentElement.classList.remove("viewer-open"); });
+
+  lightbox.init();
+
+  const open = (index) => {
+    const tiles = grid.children;
+    lightbox.options.dataSource = items.map((item, i) => slideData(item, tiles[i]));
+    lightbox.loadAndOpen(index);
   };
+  return Object.assign(open, { open, lightbox });
 }
 
 // ---------- render ----------
@@ -501,25 +363,40 @@ function render(items) {
   const layout = () => justify(items, grid.clientWidth);
 
   const boxes = layout();
+  // Tiles that start inside the first screen load first and at high priority; the rest are lazy.
+  let y = grid.getBoundingClientRect().top + scrollY, rowW = 0, rowH = 0;
+  const firstScreen = boxes.map((b) => {
+    if (rowW && rowW + b.w > grid.clientWidth + 1) { y += rowH + 8; rowW = 0; }
+    rowW += b.w + 8;
+    rowH = b.h;
+    return y < innerHeight;
+  });
   grid.innerHTML = items
     .map((item, i) => {
       const b = boxes[i];
-      const body = item.type === "video" ? videoTile(item, b) : photoTile(item, b, i < 3);
-      return `<figure class="tile${item.featured ? " is-featured" : ""}" data-index="${i}" data-id="${esc(item.id)}"${b.trimmed ? " data-trimmed" : ""} tabindex="0" role="button"
+      const eager = firstScreen[i];
+      const body = item.type === "video" ? videoTile(item, b, eager) : photoTile(item, b, eager);
+      return `<figure class="tile${item.type === "video" ? " is-video" : ""}${item.featured ? " is-featured" : ""}" data-index="${i}" data-id="${esc(item.id)}"${b.trimmed ? " data-trimmed" : ""} tabindex="0" role="button"
                 style="width:${b.w}px;height:${b.h}px;background-color:${/^#[0-9a-f]{3,8}$/i.test(item.color) ? item.color : "#1a1a1a"}">
                 ${body}${caption(item)}
               </figure>`;
     })
     .join("");
 
-  const gridVideos = setupGridVideos(grid, items);
+  setupPreviews(grid);
+  const openViewer = setupViewer(items, grid);
+  window.portfolioViewer = openViewer; // for tests: .open(i), .lightbox
 
   const open = (e) => {
     const tile = e.target.closest(".tile");
     if (!tile) return;
     if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
-    openLightbox(items, Number(tile.dataset.index), gridVideos, grid);
+    const index = Number(tile.dataset.index);
+    const item = items[index];
+    // iPhone: straight into iOS's player, inside the same tap (required for full screen).
+    if (item.type === "video" && IOS_NATIVE_PLAYER) return playNative(item);
+    openViewer(index);
   };
   grid.addEventListener("click", open);
   grid.addEventListener("keydown", open);
@@ -535,7 +412,7 @@ function render(items) {
         tile.style.width = `${b.w}px`;
         tile.style.height = `${b.h}px`;
         tile.toggleAttribute("data-trimmed", b.trimmed);
-        tile.querySelector(".tile-media").setAttribute("style", cropStyle(b.crop));
+        tile.querySelectorAll(".tile-media, .tile-preview").forEach((el) => el.setAttribute("style", cropStyle(b.crop)));
         tile.querySelectorAll("source, img").forEach((el) => el.setAttribute("sizes", `${drawnWidth(b.crop, b.w)}px`));
       });
     });

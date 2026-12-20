@@ -121,6 +121,23 @@ def lowest_first(master):
     master.write_text("\n".join(head + [x for v in variants for x in (*v, "")]) + "\n")
 
 
+PREVIEW_SECONDS = 3
+PREVIEW_SIZE = 480  # short side, px: tiles on phones are ~200-400 px wide
+
+
+def build_preview(src, target, portrait):
+    """Silent ~3 s loop for the grid tile: small H.264 MP4 that every browser plays inline."""
+    if target.exists():
+        return
+    scale = f"{PREVIEW_SIZE}:-2" if portrait else f"-2:{PREVIEW_SIZE}"
+    run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(src), "-t", str(PREVIEW_SECONDS), "-an",
+         "-vf", f"scale={scale}:flags=lanczos,fps=30",
+         "-c:v", "libx264", "-preset", "slow", "-crf", "28", "-maxrate", "1200k", "-bufsize", "2400k",
+         "-profile:v", "high", "-pix_fmt", "yuv420p",
+         "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+         "-movflags", "+faststart", str(target)])
+
+
 def build_video(src, name=None, out_root=None):
     name = name or slug(src)
     out_root = out_root or OUT
@@ -155,6 +172,8 @@ def build_video(src, name=None, out_root=None):
         run(cmd)
         lowest_first(out / "master.m3u8")
 
+    build_preview(src, out / "preview.mp4", portrait)
+
     with tempfile.TemporaryDirectory() as tmp:
         poster = Path(tmp) / "first-frame.png"
         run(["ffmpeg", "-v", "error", "-i", str(src), "-map", "0:v:0", "-frames:v", "1", str(poster)])
@@ -172,7 +191,7 @@ def build_video(src, name=None, out_root=None):
         "height": h,
         "color": avg_color(out / "first-frame-800.webp"),
         "video": {"hls": f"{rel}/master.m3u8", "poster": f"{rel}/first-frame-1600.webp",
-                  "posterSmall": f"{rel}/first-frame-800.webp"},
+                  "posterSmall": f"{rel}/first-frame-800.webp", "preview": f"{rel}/preview.mp4"},
     }
 
 

@@ -43,80 +43,84 @@
   display: none !important;
   -webkit-appearance: none;
 }
-.crop-frame {
-  position: relative;
-  overflow: hidden;
-  margin: auto;
-}
-.lb-frame { flex: none; background: #111; }
-.lb-photo-content {
+
+/* Video tiles: first-frame still over a silent preview loop, plus a play badge */
+.tile-preview {
   position: absolute;
   inset: 0;
-  transform-origin: center;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
-.lb-photo, .lb-video, .lb-poster {
+.tile-still { position: relative; }
+.tile.is-previewing .tile-still { visibility: hidden; }
+.tile-play {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M9 7v10l8-5z'/%3E%3C/svg%3E") center / 22px no-repeat;
+  pointer-events: none;
+}
+
+/* Viewer (PhotoSwipe) */
+.pswp { --pswp-bg: #000; }
+.pswp-crop, .pswp-video {
+  position: absolute;
+  overflow: hidden;
+  background: #111;
+}
+.pswp-crop img, .pswp-video video, .pswp-video-still {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-}
-.lb-frame:has(.lb-photo) {
-  touch-action: none;
-  cursor: zoom-in;
-}
-.lb-photo { pointer-events: none; user-select: none; }
-.lb-poster { position: absolute; inset: 0; pointer-events: none; }
-.lb-poster[hidden], .lb-play[hidden], .lb-toggle[hidden] { display: none; }
-.fancybox__slide.has-html .fancybox__content:has(.lb-frame) {
-  padding: 0;
-  background: transparent;
   max-width: none;
+  object-fit: cover;
+  user-select: none;
+  -webkit-user-drag: none;
 }
-.lb-play, .lb-toggle, .lb-vfs, .lb-fullscreen {
-  color: white;
-  background: #333;
-  border: 1px solid #777;
-  border-radius: 4px;
-  padding: 8px 14px;
-  cursor: pointer;
-}
-.lb-controls { display: flex; justify-content: center; gap: 8px; margin-top: 8px; }
-.lb-vfs[hidden] { display: none; }
-.lb-status {
-  position: absolute;
-  top: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  padding: 4px 10px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, 0.6);
-  color: white;
-  font-size: 13px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.lb-status[hidden] { display: none; }
-.fancybox__content:has(.lb-frame) { position: relative; }
-/* Phone held sideways: the picture gets the whole screen; controls float over its bottom edge. */
-.lb-compact .fancybox__slide { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
-.lb-compact .fancybox__caption { display: none; }
-.lb-compact .lb-controls { position: absolute; left: 0; right: 0; bottom: max(10px, env(safe-area-inset-bottom)); margin: 0; z-index: 3; }
-.lb-compact .lb-play, .lb-compact .lb-toggle, .lb-compact .lb-vfs { background: rgba(0, 0, 0, 0.55); }
-.lb-fullscreen {
-  position: absolute;
-  z-index: 10;
-  left: max(12px, env(safe-area-inset-left));
-  bottom: max(12px, env(safe-area-inset-bottom));
-}
-.fancybox__slide { padding: max(40px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(48px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
-.tile-poster {
+.pswp-crop img { pointer-events: none; }
+.pswp-crop-full { opacity: 0; }
+.pswp-crop-full.is-loaded { opacity: 1; }
+.pswp-video-still { pointer-events: none; }
+.pswp-video-still[hidden], .pswp-video-play[hidden] { display: none; }
+.pswp-video-play {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  pointer-events: none;
+  margin: auto;
+  width: 72px;
+  height: 72px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.5) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M9 7v10l8-5z'/%3E%3C/svg%3E") center / 48px no-repeat;
+  cursor: pointer;
 }
-.tile-poster[hidden] { display: none; }
-.fancybox__spinner, .fancybox__loading { display: none !important; }
+
+/* iPhone video player: iOS normally takes it full screen; where an in-app browser plays it inline,
+   this overlay fills the screen instead. */
+.native-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  background: #000;
+}
+.native-overlay[hidden] { display: none; }
+.native-overlay video { width: 100%; height: 100%; object-fit: contain; }
+.native-close {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  right: max(10px, env(safe-area-inset-right));
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 26px;
+  line-height: 44px;
+}
+html.viewer-open, html.viewer-open body { background: #000; }

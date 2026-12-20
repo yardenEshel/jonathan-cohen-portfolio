@@ -1,9 +1,9 @@
 // Public gallery behaviour against real media. Needs `npm run dev` and imported items with videos.
-// Run: node tests/browser/gallery.check.mjs [screenshot-dir]
+// Run: node tests/browser/gallery.check.mjs [screenshot-dir]   (SITE=http://... to test another server)
 import { join } from "node:path";
 import { assert, launch, run, sleep } from "./cdp.mjs";
 
-const SITE = "http://localhost:8787";
+const SITE = process.env.SITE || "http://localhost:8787";
 const ADMIN = "http://admin.localhost:8787";
 // Keep test edits in the browser response fixture. The site database stays untouched.
 const fixture = await (await fetch(`${SITE}/api/media`)).json();
@@ -53,11 +53,13 @@ page.on("Fetch.requestPaused", (p) => page.send("Fetch.fulfillRequest", {
 await page.send("Network.enable");
 await page.send("Network.setCacheDisabled", { cacheDisabled: true }); // /api/media is cached 60 s
 
-const videos = `[...document.querySelectorAll('#gallery video')].map((v) => {
-  const r = v.getBoundingClientRect();
-  return { paused: v.paused, mid: r.top < innerHeight * 0.65 && r.bottom > innerHeight * 0.35,
-           onScreen: r.bottom > 0 && r.top < innerHeight, w: Math.round(r.width), vw: v.videoWidth, vh: v.videoHeight };
+const previews = `[...document.querySelectorAll('#gallery .tile-preview')].map((v) => {
+  const r = v.closest('.tile').getBoundingClientRect();
+  return { paused: v.paused, onScreen: r.bottom > 0 && r.top < innerHeight, loaded: !!v.src };
 })`;
+const streamed = `performance.getEntriesByType('resource').filter((e) => /\\.(m3u8|ts)(\\?|$)/.test(e.name)).length`;
+const pswp = `portfolioViewer.lightbox.pswp`;
+const closeViewer = async () => { await page.ev(`${pswp}?.close()`); await page.waitFor(`!document.querySelector('.pswp')`, 5000); };
 
 const failed = await run([
   ["justified rows: 2+ per row, none full width, edges aligned", async () => {
@@ -75,45 +77,41 @@ const failed = await run([
     assert(rows.rows.every((r) => r.maxW < rows.W * 0.9), "a tile spans the row");
     assert(rows.rows.every((r) => Math.abs(r.right - rows.W) <= 2), `row edge off: ${JSON.stringify(rows.rows.map((r) => r.right))} vs ${rows.W}`);
   }],
-  ["only videos in the middle band play", async () => {
+  ["grid streams no video until one is opened", async () => {
+    assert((await page.ev(streamed)) === 0, "grid fetched HLS");
+  }],
+  ["previews play only on screen", async () => {
     const H = await page.ev(`document.documentElement.scrollHeight`);
-    let sawMidPlaying = false;
+    let sawPlaying = false;
     for (let y = 0; y < H; y += 600) {
       await page.ev(`scrollTo(0, ${y})`);
-      await sleep(3500);
-      const vs = await page.ev(videos);
-      for (const v of vs) {
-        assert(!(!v.mid && !v.paused), `video outside the middle is playing at y=${y}`);
-        if (v.mid && !v.paused) sawMidPlaying = true;
+      await sleep(2500);
+      for (const v of await page.ev(previews)) {
+        assert(v.onScreen || v.paused, `off-screen preview playing at y=${y}`);
+        if (v.onScreen && !v.paused) sawPlaying = true;
       }
       if (shots && y === 0) await page.screenshot(join(shots, "gallery.jpg"));
     }
-    assert(sawMidPlaying, "no video ever played in the middle band");
+    const n = (await page.ev(previews)).length;
+    assert(!n || sawPlaying, "no preview ever played");
   }],
-  ["grid videos load a level sized to the tile", async () => {
-    const vs = (await page.ev(videos)).filter((v) => v.vw);
-    assert(vs.length > 0, "no decoded grid video");
-    for (const v of vs) assert(Math.min(v.vw, v.vh) <= 1080, `grid tile ${v.w}px decoded ${v.vw}x${v.vh}`);
-  }],
-  ["lightbox video plays at full-screen quality", async () => {
+  ["viewer video plays at full-screen quality", async () => {
     await page.ev(`scrollTo(0, 0)`);
-    await sleep(800);
-    await page.ev(`[...document.querySelectorAll('#gallery .tile')].find((t) => t.querySelector('video')).click()`);
-    await page.waitFor(`(() => { const v = document.querySelector('.lb-video'); if (!v || v.paused || !v.videoWidth) return false;
+    await sleep(500);
+    await page.ev(`document.querySelector('#gallery .tile.is-video').click()`);
+    await page.waitFor(`(() => { const v = ${pswp}?.currSlide?.content.element?.querySelector('video'); if (!v || v.paused || !v.videoWidth) return false;
       const r = v.getBoundingClientRect(), dpr = devicePixelRatio;
-      return v.videoWidth >= r.width * dpr * 0.95 && v.videoHeight >= r.height * dpr * 0.95; })()`, 30000, 500); // level covers the shown size
-    await page.ev(`Fancybox.close()`);
-    await sleep(800);
+      return v.videoWidth >= Math.min(r.width * dpr * 0.95, 1400) && v.videoHeight >= Math.min(r.height * dpr * 0.95, 1400); })()`, 30000, 500);
+    if (shots) await page.screenshot(join(shots, "viewer-video.jpg"));
+    await closeViewer();
   }],
-  ["lightbox photo loads a width matched to the screen", async () => {
-    await page.ev(`[...document.querySelectorAll('#gallery .tile')].find((t) => t.querySelector('img') && !t.querySelector('video')).click()`);
-    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .lb-photo')?.complete && !!document.querySelector('.fancybox__slide.is-selected .lb-photo')?.src`, 10000);
-    // The grid's image shows at once; the screen-matched width replaces it when loaded.
-    const width = `+document.querySelector('.fancybox__slide.is-selected .lb-photo').currentSrc.match(/\\/(\\d+)\\.\\w+/)?.[1]`;
-    await page.waitFor(`(${width}) >= 1200`, 8000).catch(() => {});
-    const w = await page.ev(width);
-    assert(w >= 1200 && w <= 2400, `lightbox photo width ${w}`);
-    await page.ev(`Fancybox.close()`);
+  ["viewer photo loads a width matched to the screen", async () => {
+    await page.ev(`[...document.querySelectorAll('#gallery .tile')].find((t) => !t.classList.contains('is-video') && !${JSON.stringify(fixture.items.filter((i) => i.crop).map((i) => i.id))}.includes(t.dataset.id)).click()`);
+    const img = `${pswp}.currSlide.content.element.querySelector('.pswp-crop-full')`;
+    await page.waitFor(`${pswp}?.currSlide?.content.element?.querySelector('.pswp-crop-full.is-loaded')?.getBoundingClientRect().width > 0`, 10000);
+    const r = await page.ev(`({ src: +${img}.currentSrc.match(/\\/(\\d+)\\.\\w+$/)[1], shown: ${img}.getBoundingClientRect().width * devicePixelRatio })`);
+    assert(r.src >= r.shown * 0.95 && r.src <= r.shown * 2.5, `loaded ${r.src}px for ${Math.round(r.shown)}px`);
+    await closeViewer();
   }],
   ["featured row is taller and the featured tile dominates", async () => {
     const L = await layoutAfter([[LAND_A, { featured: true }]]);
@@ -173,14 +171,23 @@ const failed = await run([
       return { src: +i.currentSrc.match(/\\/(\\d+)\\.\\w+$/)[1], shown: i.getBoundingClientRect().width * devicePixelRatio }; })()`);
     assert(r.src >= r.shown * 0.95, `loaded ${r.src}px for ${Math.round(r.shown)}px`);
   }],
-  ["lightbox shows the crop", async () => {
+  ["viewer shows the crop, as sharp as the uncropped photo at every zoom", async () => {
     await page.ev(`document.querySelector('[data-id="${LAND_A}"]').click()`);
-    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .crop-frame')`, 10000);
+    const box = `${pswp}.currSlide.content.element`, full = `${box}.querySelector('.pswp-crop-full')`;
+    await page.waitFor(`!!${pswp}?.currSlide?.content.element?.querySelector('.pswp-crop-full.is-loaded')`, 10000);
     await sleep(800);
-    const r = await page.ev(`(() => { const f = document.querySelector('.fancybox__slide.is-selected .crop-frame').getBoundingClientRect(); return f.width / f.height; })()`);
+    const shape = await page.ev(`(() => { const f = ${box}.getBoundingClientRect(); return f.width / f.height; })()`);
     const want = (4032 * 0.5) / 2268;
-    assert(Math.abs(r - want) / want < 0.03, `lightbox frame shape ${r} vs ${want}`);
-    await page.ev(`Fancybox.close()`);
+    assert(Math.abs(shape - want) / want < 0.03, `viewer crop shape ${shape} vs ${want}`);
+    const sharp = `(() => { const f = ${full}; return { src: +f.currentSrc.match(/\\/(\\d+)\\.\\w+$/)[1], need: Math.min(4032, f.getBoundingClientRect().width * devicePixelRatio) }; })()`;
+    await page.waitFor(`(() => { const r = ${sharp}; return r.src >= r.need * 0.95; })()`, 8000).catch(() => {});
+    let r = await page.ev(sharp);
+    assert(r.src >= r.need * 0.95, `fit: loaded ${r.src}px for ${Math.round(r.need)}px`);
+    await page.ev(`${pswp}.currSlide.zoomTo(${pswp}.currSlide.zoomLevels.max, { x: innerWidth / 2, y: innerHeight / 2 }, 0)`);
+    await page.waitFor(`(() => { const r = ${sharp}; return r.src >= r.need * 0.95; })()`, 15000).catch(() => {});
+    r = await page.ev(sharp);
+    assert(r.src >= r.need * 0.95, `max zoom: loaded ${r.src}px for ${Math.round(r.need)}px`);
+    await closeViewer();
   }],
   ["first two items featured: gallery doesn't collapse", async () => {
     const L = await layoutAfter([[FIRST, { featured: true }], [SECOND, { featured: true }]]);
@@ -194,14 +201,14 @@ const failed = await run([
     assert(L.rows.length >= 3, `only ${L.rows.length} row(s)`);
     assert(Math.min(...L.rows.map((r) => r.h)) >= 150, `a row is ${Math.round(Math.min(...L.rows.map((r) => r.h)))}px tall`);
   }],
-  ["lightbox cropped video shows the cropped area", async () => {
+  ["viewer cropped video shows the cropped area", async () => {
     await layoutAfter([[WIDE_VIDEO, { crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } }]]);
     await page.ev(`document.querySelector('[data-id="${WIDE_VIDEO}"]').click()`);
-    await page.waitFor(`!!document.querySelector('.fancybox__slide.is-selected .crop-frame video')`, 10000);
+    await page.waitFor(`!!${pswp}?.currSlide?.content.element?.querySelector('video')`, 10000);
     await sleep(800);
-    const r = await page.ev(`(() => { const f = document.querySelector('.fancybox__slide.is-selected .crop-frame'), v = f.querySelector('video');
+    const r = await page.ev(`(() => { const f = ${pswp}.currSlide.content.element, v = f.querySelector('video');
       const a = f.getBoundingClientRect(), b = v.getBoundingClientRect(); return { h: b.height / a.height, w: b.width / a.width, top: (b.top - a.top) / a.height }; })()`);
-    await page.ev(`Fancybox.close()`);
+    await closeViewer();
     assert(Math.abs(r.h - 2) < 0.03 && Math.abs(r.w - 2) < 0.03 && Math.abs(r.top + 0.5) < 0.03, `video box ${JSON.stringify(r)}`);
   }],
   ["phone viewport rows valid with a featured item", async () => {

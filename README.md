@@ -109,7 +109,7 @@ To get a local copy up and running follow these simple example steps.
 2.  Run the following command:
 
 ```sh
- npx tailwindcss -i ./src/input.css -o ./dist/output.css --watch
+ npx tailwindcss@3.2.7 -c tailwind.config.cjs -i ./src/input.css -o ./dist/output.css --minify
 ```
 3.  Run the Project in a Server
 
@@ -153,7 +153,7 @@ Project Link: [https://github.com/JoaoFranco03/photography-portfolio/](https://g
 
 ## 🌟 Acknowledgments <a name="acknowledgments"></a>
 
-- [FancyBox](https://fancyapps.com/fancybox/)
+- [PhotoSwipe](https://photoswipe.com/) (viewer, MIT, vendored in js/vendor/photoswipe)
 - [Unsplash](https://unsplash.com/)
 - [Tailwind Documentation](https://tailwindcss.com/docs/installation)
 

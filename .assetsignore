@@ -16,3 +16,4 @@ vitest.config.js
 README.md
 LICENSE
 src
+tailwind.config.cjs

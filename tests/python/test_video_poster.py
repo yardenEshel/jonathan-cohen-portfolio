@@ -44,3 +44,29 @@ class TestHlsStartup(unittest.TestCase):
             first = master.splitlines()[[i for i, l in enumerate(master.splitlines()) if "STREAM-INF" in l][0] + 1]
             durations = [float(d) for d in __import__("re").findall(r"#EXTINF:([\d.]+)", (hls.parent / first).read_text())]
             self.assertLessEqual(max(durations), 2.1)
+
+
+class TestPreviewClip(unittest.TestCase):
+    def test_short_silent_small_h264_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            clip = work / "clip.mp4"
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=1920x1080:d=8:r=30",
+                "-f", "lavfi", "-i", "sine=d=8", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(clip),
+            ], check=True)
+            preview = work / build_media.build_video(clip, out_root=work / "media")["video"]["preview"]
+            info = subprocess.check_output([
+                "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,height:format=duration",
+                "-of", "json", str(preview),
+            ], text=True)
+            import json
+            data = json.loads(info)
+            self.assertEqual([s["codec_type"] for s in data["streams"]], ["video"])  # no audio
+            self.assertEqual(data["streams"][0]["codec_name"], "h264")
+            self.assertEqual(data["streams"][0]["height"], 480)
+            self.assertLessEqual(float(data["format"]["duration"]), 3.1)
+            # moov atom before mdat so playback can start before the whole file arrives
+            head = preview.read_bytes()[:4096]
+            self.assertLess(head.find(b"moov"), max(head.find(b"mdat"), 1 << 30) if head.find(b"mdat") >= 0 else 1 << 30)
+            self.assertGreaterEqual(head.find(b"moov"), 0)
