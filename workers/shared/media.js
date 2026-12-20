@@ -8,16 +8,54 @@ const TYPES = {
   png: "image/png",
 };
 
+// Edge copies live in Cloudflare's per-datacenter cache so a first-time visitor gets photos and
+// video segments from a nearby server instead of R2. Kept 7 days (not the browser's year) so a
+// reused slug can never be stuck behind a stale copy for long.
+const EDGE_TTL = 7 * 24 * 3600;
+
+// With ctx (public site): whole-file GETs go through the edge cache. Range requests and the admin
+// (no ctx) read R2 directly. x-media-cache says HIT or MISS for measuring.
+export async function serveMedia(request, env, key, ctx) {
+  if (!ctx || request.headers.has("range")) return serveFromR2(request, env, key);
+  const cache = caches.default;
+  const cacheKey = new Request(new URL(request.url).origin + "/" + key);
+  const hit = await cache.match(cacheKey);
+  if (hit) {
+    const headers = new Headers(hit.headers);
+    headers.set("x-media-cache", "HIT");
+    headers.set("cache-control", browserCacheControl(key));
+    const tag = request.headers.get("if-none-match");
+    if (tag && tag === headers.get("etag")) return new Response(null, { status: 304, headers });
+    return new Response(hit.body, { status: 200, headers });
+  }
+  const res = await serveFromR2(new Request(request.url), env, key);
+  if (res.status !== 200) return res;
+  const edge = res.clone();
+  const edgeHeaders = new Headers(edge.headers);
+  edgeHeaders.set("cache-control", `public, max-age=${Math.min(EDGE_TTL, maxAge(res))}`);
+  ctx.waitUntil(cache.put(cacheKey, new Response(edge.body, { headers: edgeHeaders })));
+  const headers = new Headers(res.headers);
+  headers.set("x-media-cache", "MISS");
+  return new Response(res.body, { status: 200, headers });
+}
+
+const maxAge = (res) => Number(/max-age=(\d+)/.exec(res.headers.get("cache-control"))?.[1] || 0);
+
+// Edge copies carry the edge TTL; visitors still get the browser cache-control below.
+function browserCacheControl(key) {
+  return key.endsWith(".m3u8") ? "public, max-age=300" : "public, max-age=31536000, immutable";
+}
+
 // Streams media/<key> from R2. Playlists are short-cached (they could be replaced);
 // everything else is content-addressed by item slug and never changes.
-export async function serveMedia(request, env, key) {
+async function serveFromR2(request, env, key) {
   const obj = await env.MEDIA.get(key, { range: request.headers, onlyIf: request.headers });
   if (!obj) return new Response("not found", { status: 404 });
   const ext = key.split(".").pop().toLowerCase();
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
   headers.set("content-type", TYPES[ext] || "application/octet-stream");
-  headers.set("cache-control", ext === "m3u8" ? "public, max-age=300" : "public, max-age=31536000, immutable");
+  headers.set("cache-control", browserCacheControl(key));
   headers.set("etag", obj.httpEtag);
   headers.set("accept-ranges", "bytes");
   if (!("body" in obj)) return new Response(null, { status: 304, headers }); // onlyIf not met

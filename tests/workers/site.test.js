@@ -53,6 +53,30 @@ describe("site worker", () => {
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array(10).map((_, i) => i + 10));
   });
 
+  it("GET /media is served from the edge cache after the first request", async () => {
+    await env.MEDIA.put("media/photos/edge/800.avif", new Uint8Array([7, 8, 9]));
+    const first = await SELF.fetch("https://x/media/photos/edge/800.avif");
+    expect(first.headers.get("x-media-cache")).toBe("MISS");
+    await first.arrayBuffer();
+    await env.MEDIA.delete("media/photos/edge/800.avif"); // a hit must not need R2
+    const second = await SELF.fetch("https://x/media/photos/edge/800.avif");
+    expect(second.status).toBe(200);
+    expect(second.headers.get("x-media-cache")).toBe("HIT");
+    expect(second.headers.get("content-type")).toBe("image/avif");
+    expect(second.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(new Uint8Array(await second.arrayBuffer())).toEqual(new Uint8Array([7, 8, 9]));
+  });
+
+  it("GET /media edge hit answers a matching If-None-Match with 304", async () => {
+    await env.MEDIA.put("media/photos/etag/800.webp", new Uint8Array([1]));
+    const first = await SELF.fetch("https://x/media/photos/etag/800.webp");
+    const tag = first.headers.get("etag");
+    await first.arrayBuffer();
+    const again = await SELF.fetch("https://x/media/photos/etag/800.webp", { headers: { "If-None-Match": tag } });
+    expect(again.status).toBe(304);
+    await again.arrayBuffer();
+  });
+
   it("GET /media missing key is 404", async () => {
     const res = await SELF.fetch("https://x/media/photos/nope/1.jpg");
     expect(res.status).toBe(404);
