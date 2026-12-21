@@ -95,6 +95,14 @@ const failed = await run([
     const n = (await page.ev(previews)).length;
     assert(!n || sawPlaying, "no preview ever played");
   }],
+  ["preview loops run in step", async () => {
+    await page.ev(`scrollTo(0, 0)`);
+    await sleep(7000); // past the first cycle start, so every ready loop is shown
+    const times = await page.ev(`[...document.querySelectorAll('#gallery .tile.is-previewing .tile-preview')].filter((v) => !v.paused).map((v) => v.currentTime)`);
+    if (times.length < 2) return; // nothing to compare (e.g. no preview clips locally)
+    const spread = Math.max(...times.map((a) => Math.max(...times.map((b) => { const d = Math.abs(a - b) % 3; return Math.min(d, 3 - d); }))));
+    assert(spread < 0.15, `loops out of step by ${spread.toFixed(2)} s: ${times.map((t) => t.toFixed(2)).join(", ")}`);
+  }],
   ["viewer video plays at full-screen quality", async () => {
     await page.ev(`scrollTo(0, 0)`);
     await sleep(500);

@@ -87,7 +87,21 @@ function videoTile(item, box, eager) {
 }
 
 // Silent previews: fetched and played only while the tile is on screen, never on Save-Data or
-// reduced motion. The still stays on top until the preview has a frame to show.
+// reduced motion. All loops run in step on one page-wide clock (same length, same phase) so the
+// grid moves as one: a loop that becomes ready is first shown at the start of the next cycle, and
+// any loop that drifts more than a few frames is nudged back.
+const LOOP_SECONDS = 3; // tools/build_media.py PREVIEW_SECONDS
+const loopClock = () => (performance.now() / 1000) % LOOP_SECONDS;
+
+function inStep(video) {
+  const period = Math.min(video.duration || LOOP_SECONDS, LOOP_SECONDS);
+  const want = loopClock() % period;
+  let drift = video.currentTime - want;
+  if (drift > period / 2) drift -= period; // across the loop point
+  if (drift < -period / 2) drift += period;
+  if (Math.abs(drift) > 0.08) video.currentTime = want;
+}
+
 function setupPreviews(grid) {
   const videos = [...grid.querySelectorAll(".tile-preview")];
   if (!videos.length || matchMedia("(prefers-reduced-motion: reduce)").matches || navigator.connection?.saveData) return;
@@ -96,13 +110,18 @@ function setupPreviews(grid) {
       if (!isIntersecting || document.hidden || viewerOpen) { video.pause(); continue; }
       if (!video.src) video.src = video.dataset.src;
       video.play().then(() => {
-        const reveal = () => video.closest(".tile").classList.add("is-previewing");
-        if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(reveal);
-        else requestAnimationFrame(reveal);
+        inStep(video);
+        const tile = video.closest(".tile");
+        if (tile.classList.contains("is-previewing")) return;
+        // First appearance waits for the next cycle start, so loops start together.
+        setTimeout(() => { inStep(video); tile.classList.add("is-previewing"); }, (LOOP_SECONDS - loopClock()) * 1000);
       }).catch(() => {});
     }
   }, { threshold: 0.2 });
   videos.forEach((v) => io.observe(v));
+  setInterval(() => {
+    for (const v of videos) if (!v.paused && v.readyState >= 2) inStep(v);
+  }, 1000);
   previewObserver = { pauseAll: () => videos.forEach((v) => v.pause()), resume: () => videos.forEach((v) => { io.unobserve(v); io.observe(v); }) };
 }
 
