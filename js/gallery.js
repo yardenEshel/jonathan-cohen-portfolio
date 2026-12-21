@@ -82,8 +82,7 @@ function videoTile(item, box, eager) {
   return `
     ${preview}
     <img class="tile-media tile-still" alt="${esc(item.title || "Aerial video")}" src="${esc(still)}" ${loadingAttrs(eager)}
-         decoding="async" style="${cropStyle(box.crop)}">
-    <span class="tile-play" aria-hidden="true"></span>`;
+         decoding="async" style="${cropStyle(box.crop)}">`;
 }
 
 // Silent previews: fetched and played only while the tile is on screen, never on Save-Data or

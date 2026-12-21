@@ -83,8 +83,11 @@ async function dispatch(env, id) {
       },
       body: JSON.stringify({ event_type: "encode", client_payload: { item_id: id } }),
     });
+    // 401: token wrong/expired; 403/404: token lacks "Contents: write" on this repo, or GITHUB_REPO is wrong.
+    if (!res.ok) console.error("dispatch failed", res.status, (await res.text()).slice(0, 300));
     return res.ok;
-  } catch {
+  } catch (e) {
+    console.error("dispatch error", String(e));
     return false;
   }
 }

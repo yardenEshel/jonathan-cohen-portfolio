@@ -44,7 +44,7 @@
   -webkit-appearance: none;
 }
 
-/* Video tiles: first-frame still over a silent preview loop, plus a play badge */
+/* Video tiles: first-frame still over a silent preview loop */
 .tile-preview {
   position: absolute;
   inset: 0;
@@ -54,16 +54,6 @@
 }
 .tile-still { position: relative; }
 .tile.is-previewing .tile-still { visibility: hidden; }
-.tile-play {
-  position: absolute;
-  right: 10px;
-  top: 10px;
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.45) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M9 7v10l8-5z'/%3E%3C/svg%3E") center / 22px no-repeat;
-  pointer-events: none;
-}
 
 /* Viewer (PhotoSwipe) */
 .pswp { --pswp-bg: #000; }
