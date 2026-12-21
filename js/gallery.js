@@ -174,6 +174,11 @@ function playNative(item) {
     overlay.append(video, close);
     document.body.append(overlay);
     video.addEventListener("webkitendfullscreen", closeNative);
+    // Close by itself at the end, back to the grid.
+    video.addEventListener("ended", () => {
+      if (video.webkitDisplayingFullscreen) try { video.webkitExitFullscreen(); return; } catch {}
+      closeNative();
+    });
     video.addEventListener("error", () => video.src && report("native-error", { id: video.dataset.id, code: video.error?.code }));
     native = { overlay, video };
   }
@@ -237,6 +242,13 @@ function sharpenCrop(box, d, cropWidth) {
 }
 
 function setupViewer(items, grid) {
+  // No buttons, no counter: the photo fills a black screen. Swipe for the next one, pinch or
+  // double-tap to zoom, tap / swipe down / Escape to close (a tap while zoomed zooms back out first).
+  function tapOrClose(point) {
+    const slide = this.currSlide;
+    if (slide && slide.currZoomLevel > slide.zoomLevels.initial + 0.01) slide.zoomTo(slide.zoomLevels.initial, point, 250);
+    else this.close();
+  }
   const lightbox = new PhotoSwipeLightbox({
     dataSource: [],
     pswpModule: () => import("./vendor/photoswipe/photoswipe.esm.min.js"),
@@ -245,11 +257,20 @@ function setupViewer(items, grid) {
     hideAnimationDuration: 150,
     bgOpacity: 1,
     preload: [1, 1],
-    wheelToZoom: true,
-    imageClickAction: "zoom-or-close",
-    tapAction: "toggle-controls",
+    zoom: false, close: false, counter: false, arrowPrev: false, arrowNext: false, preloader: false,
+    tapAction: tapOrClose,
+    imageClickAction: tapOrClose,
+    bgClickAction: tapOrClose,
     doubleTapAction: "zoom",
-    paddingFn: () => (innerWidth > innerHeight && innerHeight < 520 ? { top: 0, bottom: 0, left: 0, right: 0 } : { top: 44, bottom: 44, left: 0, right: 0 }),
+    wheelToZoom: true,
+    closeOnVerticalDrag: true,
+    pinchToClose: true,
+    escKey: true,
+    arrowKeys: true,
+    paddingFn: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  });
+  lightbox.on("afterInit", () => {
+    lightbox.pswp.element.setAttribute("aria-label", "Viewer: swipe for next, tap or press Escape to close");
   });
 
   // Cropped photos and videos are custom slides; cropped photos still zoom like any photo.
@@ -286,20 +307,14 @@ function setupViewer(items, grid) {
       big.src = d.msrc;
       big.decode().then(() => { still.src = big.src; }).catch(() => {});
       const video = document.createElement("video");
-      video.controls = !IOS_NATIVE_PLAYER;
+      video.controls = false; // silent loop: a tap closes the viewer, nothing to press
       video.playsInline = true;
       video.muted = true;
       video.loop = true;
       video.preload = "none";
       video.poster = d.msrc;
-      const play = document.createElement("button");
-      play.type = "button";
-      play.className = "pswp-video-play";
-      play.setAttribute("aria-label", "Play video");
-      play.hidden = !IOS_NATIVE_PLAYER;
-      play.onclick = () => playNative(d.item);
       for (const el of [still, video]) el.style.cssText = cropStyle(d.item.crop);
-      box.append(video, still, play);
+      box.append(video, still);
       content.element = box;
       content.state = "loaded";
     }
@@ -348,10 +363,13 @@ function setupViewer(items, grid) {
 
   lightbox.init();
 
+  // On iPhone videos never enter the viewer (a swipe can't start iOS's player; only a tap can),
+  // so its slides are the photos only.
+  const shown = items.map((item, i) => i).filter((i) => !(IOS_NATIVE_PLAYER && items[i].type === "video"));
   const open = (index) => {
     const tiles = grid.children;
-    lightbox.options.dataSource = items.map((item, i) => slideData(item, tiles[i]));
-    lightbox.loadAndOpen(index);
+    lightbox.options.dataSource = shown.map((i) => slideData(items[i], tiles[i]));
+    lightbox.loadAndOpen(Math.max(0, shown.indexOf(index)));
   };
   return Object.assign(open, { open, lightbox });
 }

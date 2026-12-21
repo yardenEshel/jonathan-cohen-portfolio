@@ -57,6 +57,19 @@ try {
       const largest = `${photo.photo.base}/${photo.photo.widths.at(-1)}.`;
       if (!before.includes(largest)) await page.waitFor(`${slide}.querySelector('.pswp-crop-full').currentSrc !== ${JSON.stringify(before)}`, 15000);
     }],
+    ["viewer has no buttons; a tap while zoomed zooms out, a tap at fit closes", async () => {
+      const buttons = await page.ev("[...document.querySelectorAll('.pswp button, .pswp .pswp__counter')].filter((b) => b.offsetParent).length");
+      assert(buttons === 0, `${buttons} visible buttons`);
+      const zoomed = await page.ev(`${pswp}.currSlide.currZoomLevel > ${pswp}.currSlide.zoomLevels.initial`);
+      assert(zoomed, "expected to still be zoomed from the pinch check");
+      const tap = async () => { await touch("touchStart", [[195, 422, 1]]); await touch("touchEnd", []); await sleep(800); };
+      await tap();
+      assert(await page.ev(`!!document.querySelector('.pswp') && Math.abs(${pswp}.currSlide.currZoomLevel - ${pswp}.currSlide.zoomLevels.initial) < 0.01`), "tap while zoomed did not zoom out");
+      await tap();
+      await page.waitFor("!document.querySelector('.pswp')", 3000);
+      await page.ev(`document.querySelector('[data-id="${photo.id}"]').click()`); // reopen for the next check
+      await page.waitFor(`!!${pswp}?.opener.isOpen`, 5000);
+    }],
     ["video opens in the viewer, plays, and only one stream is attached", async () => {
       await page.ev(`${pswp}.close()`);
       await page.waitFor("!document.querySelector('.pswp')", 5000);
@@ -65,7 +78,7 @@ try {
       const state = await page.ev(`({ still: ${slide}.querySelector('.pswp-video-still').hidden, controls: ${slide}.querySelector('video').controls,
         attached: document.querySelectorAll('.pswp video[data-attached]').length,
         previewsPlaying: [...document.querySelectorAll('.tile-preview')].filter((v) => !v.paused).length })`);
-      assert(state.still && state.controls && state.attached === 1 && state.previewsPlaying === 0, JSON.stringify(state));
+      assert(state.still && !state.controls && state.attached === 1 && state.previewsPlaying === 0, JSON.stringify(state));
     }],
     ["video keeps playing through rotation", async () => {
       await metrics(844, 390);
