@@ -421,6 +421,12 @@ function render(items) {
   };
   grid.addEventListener("click", open);
   grid.addEventListener("keydown", open);
+  // Desktop: hovering a video tile starts fetching hls.js, so it's usually ready by the click.
+  if (!IOS_NATIVE_PLAYER) {
+    grid.addEventListener("pointerover", (e) => {
+      if (e.pointerType === "mouse" && e.target.closest(".tile.is-video")) loadHls().catch(() => {});
+    });
+  }
 
   // Re-flow on resize; update `sizes` so the browser can fetch a bigger image if needed.
   let lastWidth = grid.clientWidth;
