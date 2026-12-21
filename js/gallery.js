@@ -123,12 +123,15 @@ function loadHls() {
   return hlsLoader;
 }
 
-// Attach a stream: the browser's own HLS where it has it (Safari), hls.js elsewhere.
+// Attach a stream for the in-viewer player (not iPhone, which uses iOS's own player).
 async function attachStream(video, item) {
   const url = item.video.hls;
-  if (NATIVE_HLS) { video.src = url; return null; }
-  const Hls = await loadHls();
-  if (!Hls.isSupported()) { video.src = url; return null; }
+  // hls.js wherever the browser has Media Source (desktop Chrome/Edge/Firefox/Safari, Android).
+  // Native HLS only as a fallback: recent Chrome claims native HLS but stalls on it.
+  const MSE = !!(window.MediaSource || window.ManagedMediaSource);
+  if (!MSE && NATIVE_HLS) { video.src = url; return null; }
+  const Hls = await loadHls().catch(() => null);
+  if (!Hls?.isSupported()) { video.src = url; return null; }
   const hls = new Hls({ capLevelToPlayerSize: true, startLevel: 0, testBandwidth: false });
   let recoveries = 0;
   hls.on(Hls.Events.ERROR, (_, d) => {

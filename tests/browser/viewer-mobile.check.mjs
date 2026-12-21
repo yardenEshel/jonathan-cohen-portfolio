@@ -31,7 +31,8 @@ try {
   const failed = await run([
     ["cropped photo opens and refits in both orientations", async () => {
       await page.ev(`document.querySelector('[data-id="${photo.id}"]').click()`);
-      await page.waitFor(`!!${pswp}?.currSlide?.content.element?.querySelector('.pswp-crop-full.is-loaded')`, 15000);
+      // Loaded *and* attached: the slide can finish loading just before PhotoSwipe puts it on screen.
+      await page.waitFor(`${pswp}?.currSlide?.content.element?.querySelector('.pswp-crop-full.is-loaded')?.getBoundingClientRect().width > 0`, 15000);
       const box = `${slide}.getBoundingClientRect().toJSON()`;
       const portrait = await page.ev(box);
       assert(Math.abs(portrait.width - 390) < 2, `portrait width ${portrait.width}`);
