@@ -2,6 +2,7 @@
 const TYPES = {
   m3u8: "application/vnd.apple.mpegurl",
   ts: "video/mp2t",
+  mp4: "video/mp4",
   webp: "image/webp",
   avif: "image/avif",
   jpg: "image/jpeg",

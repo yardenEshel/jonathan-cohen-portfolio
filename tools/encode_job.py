@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_media  # noqa: E402
 from organize_media import capture_time, final_name, kind, slug  # noqa: E402
 
-CONTENT_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/mp2t", ".webp": "image/webp",
+CONTENT_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/mp2t", ".mp4": "video/mp4", ".webp": "image/webp",
                  ".avif": "image/avif", ".jpg": "image/jpeg"}
 
 

@@ -45,6 +45,14 @@ describe("site worker", () => {
     await res.arrayBuffer();
   });
 
+  it("GET /media serves the grid preview loop as video/mp4 with Range (Safari needs both)", async () => {
+    await env.MEDIA.put("media/videos/c/preview.mp4", new Uint8Array([0, 1, 2, 3, 4, 5]));
+    const res = await SELF.fetch("https://x/media/videos/c/preview.mp4", { headers: { range: "bytes=0-1" } });
+    expect(res.status).toBe(206);
+    expect(res.headers.get("content-type")).toBe("video/mp4");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([0, 1]));
+  });
+
   it("GET /media honours Range", async () => {
     await env.MEDIA.put("media/videos/c/1080p/seg_000.ts", new Uint8Array(100).map((_, i) => i));
     const res = await SELF.fetch("https://x/media/videos/c/1080p/seg_000.ts", { headers: { Range: "bytes=10-19" } });
