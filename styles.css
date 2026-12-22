@@ -37,9 +37,14 @@
 @media (hover: none) {
   .tile-caption { opacity: 1; }
 }
+/* No play buttons anywhere on the page's own videos (iOS draws one on paused videos). The iPhone
+   full-screen player is iOS's own UI and keeps its controls. */
 .tile video::-webkit-media-controls,
 .tile video::-webkit-media-controls-overlay-play-button,
-.tile video::-webkit-media-controls-start-playback-button {
+.tile video::-webkit-media-controls-start-playback-button,
+.pswp video::-webkit-media-controls,
+.pswp video::-webkit-media-controls-overlay-play-button,
+.pswp video::-webkit-media-controls-start-playback-button {
   display: none !important;
   -webkit-appearance: none;
 }
