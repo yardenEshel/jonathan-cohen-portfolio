@@ -187,7 +187,7 @@ describe("admin API", () => {
   });
 
   for (const [status, message, want] of [
-    [401, "Bad credentials", /wrong or has expired/],
+    [401, "Bad credentials", /doesn.t know this token/],
     [404, "Not Found", /can't see the repository "o\/r"/],
     [403, "Resource not accessible by personal access token", /Contents: Read and write/],
   ]) {
@@ -204,7 +204,7 @@ describe("admin API", () => {
   }
 
   it("setup check names a bad GitHub token without revealing it", async () => {
-    const secret = "github_pat_SECRETVALUE";
+    const secret = "github_pat_SECRETVALUE" + "x".repeat(93 - 22);
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
       const u = url instanceof Request ? url.url : String(url);
       if (u.includes("r2.cloudflarestorage.com")) return new Response(null, { status: 200 });
@@ -221,7 +221,7 @@ describe("admin API", () => {
     expect(body.checks.find((c) => c.name === "Keys can write to the bucket").ok).toBe(true);
     const bad = body.checks.find((c) => !c.ok);
     expect(bad.name).toBe("Token can see the repository");
-    expect(bad.detail).toMatch(/wrong or has expired/);
+    expect(bad.detail).toMatch(/doesn.t know this token/);
   });
 
   it("setup check spots a pasted token with a line break and a wrong-shaped R2 key", async () => {
@@ -230,6 +230,12 @@ describe("admin API", () => {
     const body = await (await worker.fetch(new Request("https://admin/api/admin/setup-check"), e)).json();
     expect(body.checks.find((c) => c.name === "GITHUB_TOKEN").detail).toMatch(/line break/);
     expect(body.checks.find((c) => c.name === "R2_ACCESS_KEY_ID").detail).toMatch(/expected shape/);
+  });
+
+  it("setup check spots a token cut off when copying", async () => {
+    const e = { ...env, GITHUB_TOKEN: "github_pat_" + "a".repeat(60), GITHUB_REPO: "o/r" };
+    const body = await (await worker.fetch(new Request("https://admin/api/admin/setup-check"), e)).json();
+    expect(body.checks.find((c) => c.name === "GITHUB_TOKEN").detail).toMatch(/71 characters, but a complete one is 93/);
   });
 
   it("dispatch not configured reports dispatched:null (local dev)", async () => {

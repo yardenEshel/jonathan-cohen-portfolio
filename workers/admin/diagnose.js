@@ -22,7 +22,7 @@ async function ghMessage(res) {
 
 // Why GitHub refused to start processing, in words Jonathan's developer can act on.
 export function dispatchReason(status, message, repo) {
-  if (status === 401) return `GitHub rejected the token (401 "${message}"): it is wrong or has expired. Make a new token and set GITHUB_TOKEN again.`;
+  if (status === 401) return `GitHub rejected the token (401 "${message}"): GitHub doesn't know this token. It expired, was deleted or regenerated, or GitHub revoked it automatically after seeing it somewhere public. Make a new token and set GITHUB_TOKEN again.`;
   if (status === 404) return `GitHub can't see the repository "${repo}" with this token (404). Either GITHUB_REPO is misspelled, or the token wasn't given access to this repository.`;
   if (status === 403) return `The token can see the repository but isn't allowed to start processing (403 "${message}"). Give the token the permission "Contents: Read and write".`;
   return `GitHub answered ${status}${message ? ` "${message}"` : ""}.`;
@@ -42,7 +42,13 @@ async function checkGitHub(env) {
   if (pasteProblem(token)) { add("GITHUB_TOKEN", false, `The value ${pasteProblem(token)}. Set it again without them.`); return out; }
   const kind = token.startsWith("github_pat_") ? "fine-grained token" : token.startsWith("ghp_") ? "classic token" : null;
   if (!kind) { add("GITHUB_TOKEN", false, "Doesn't look like a GitHub token (they start with github_pat_ or ghp_). Something else may have been pasted."); return out; }
-  add("GITHUB_TOKEN", true, `Set (${kind}, ${token.length} characters).`);
+  // Full lengths: github_pat_ + 82 characters = 93; ghp_ + 36 = 40. Shorter = cut off when copying.
+  const fullLength = kind === "fine-grained token" ? 93 : 40;
+  if (token.length !== fullLength) {
+    add("GITHUB_TOKEN", false, `The ${kind} is ${token.length} characters, but a complete one is ${fullLength}: part of it was lost when copying. Copy it with GitHub's copy button and set it again.`);
+    return out;
+  }
+  add("GITHUB_TOKEN", true, `Set (${kind}, complete length).`);
   if (out.some((c) => !c.ok)) return out;
 
   // 1. Can the token see the repository?
