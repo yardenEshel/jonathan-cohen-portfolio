@@ -5,6 +5,7 @@ import { cleanCrop, deletePrefix, getSite, purgeStale, toPublic, usage } from ".
 import { error, json } from "../shared/http.js";
 import { serveMedia } from "../shared/media.js";
 import { verifyAccessJwt } from "./access.js";
+import { checkSetup, dispatchReason } from "./diagnose.js";
 import { presignPut } from "./r2presign.js";
 
 const PHOTO_EXT = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "dng"];
@@ -72,23 +73,28 @@ async function localRawPut(request, env, id) {
 }
 
 // Starts the GitHub encode workflow. true = started, false = tried and failed, null = not configured (local dev).
+// Starts the encode workflow. Returns { dispatched: null } when GitHub isn't configured (local dev),
+// { dispatched: true }, or { dispatched: false, dispatchError: "<why, in plain words>" }.
 async function dispatch(env, id) {
-  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return null;
+  if (!env.GITHUB_TOKEN || !env.GITHUB_REPO) return { dispatched: null };
   try {
-    const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/dispatches`, {
+    const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO.trim()}/dispatches`, {
       method: "POST",
       headers: {
-        authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json",
+        authorization: `Bearer ${env.GITHUB_TOKEN.trim()}`, accept: "application/vnd.github+json",
         "user-agent": "portfolio-admin", "content-type": "application/json",
       },
       body: JSON.stringify({ event_type: "encode", client_payload: { item_id: id } }),
     });
-    // 401: token wrong/expired; 403/404: token lacks "Contents: write" on this repo, or GITHUB_REPO is wrong.
-    if (!res.ok) console.error("dispatch failed", res.status, (await res.text()).slice(0, 300));
-    return res.ok;
+    if (res.ok) return { dispatched: true };
+    let message = "";
+    try { message = (await res.json()).message || ""; } catch {}
+    const reason = dispatchReason(res.status, message, env.GITHUB_REPO.trim());
+    console.error("dispatch failed", res.status, message);
+    return { dispatched: false, dispatchError: reason };
   } catch (e) {
     console.error("dispatch error", String(e));
-    return false;
+    return { dispatched: false, dispatchError: `Couldn't reach GitHub: ${String(e)}` };
   }
 }
 
@@ -96,7 +102,7 @@ async function retryItem(env, id) {
   const item = await row(env, id);
   if (!item) return error(404, "not_found");
   if (item.status !== "processing") return error(409, "not_processing", "Only items that are processing can be retried.");
-  return json({ ok: true, dispatched: await dispatch(env, id) });
+  return json({ ok: true, ...(await dispatch(env, id)) });
 }
 
 async function completeUpload(env, id) {
@@ -107,7 +113,7 @@ async function completeUpload(env, id) {
   if (!obj) return error(409, "upload_missing", "The file didn't finish uploading. Try again.");
   if (obj.size !== item.raw_bytes) return error(409, "upload_missing", "The file didn't finish uploading. Try again.");
   const changed = await env.DB.prepare("UPDATE items SET status='processing', raw_bytes=? WHERE id=? AND status='uploading'").bind(obj.size, id).run();
-  return json({ ok: true, dispatched: changed.meta.changes ? await dispatch(env, id) : null });
+  return json({ ok: true, ...(changed.meta.changes ? await dispatch(env, id) : { dispatched: null }) });
 }
 
 async function patchItem(request, env, id) {
@@ -173,6 +179,7 @@ async function route(request, env, path) {
   const m = request.method;
   let id;
   if (m === "GET" && path === "usage") return json(await usage(env));
+  if (m === "GET" && path === "setup-check") return json(await checkSetup(env));
   if (m === "GET" && path === "items") {
     await purgeStale(env);
     const { results } = await env.DB.prepare("SELECT * FROM items ORDER BY position, created_at").all();

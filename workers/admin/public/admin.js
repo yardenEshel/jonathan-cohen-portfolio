@@ -81,6 +81,30 @@ function putWithProgress(url, file, headers, onProgress) {
 }
 
 const NOT_STARTED = "Uploaded, but processing couldn't start. Press Retry on the card in a few minutes; if it keeps happening, tell your developer.";
+// The upload is safe either way; say why processing didn't start when the server knows.
+const notStarted = (why) => (why ? `Uploaded, but processing couldn't start. ${why} Then press Retry on the card.` : NOT_STARTED);
+
+// "Check setup": runs the server's checks and lists each result in plain words.
+async function runSetupCheck() {
+  const button = $("#setup-check"), list = $("#setup-results");
+  button.disabled = true;
+  button.textContent = "Checking…";
+  list.hidden = false;
+  list.replaceChildren();
+  try {
+    const { ok, checks } = await call("setup-check");
+    for (const c of checks) {
+      list.append(el("li", { class: c.ok ? "ok" : "bad" },
+        el("strong", { text: `${c.ok ? "✓" : "✗"} ${c.area}: ${c.name}` }), el("span", { text: ` ${c.detail}` })));
+    }
+    list.prepend(el("li", { class: ok ? "ok" : "bad" }, el("strong", { text: ok ? "Everything uploads need is working." : "Found a problem (see ✗ below)." })));
+  } catch (e) {
+    list.append(el("li", { class: "bad", text: `The check itself failed: ${e.message}` }));
+  } finally {
+    button.disabled = false;
+    button.textContent = "Check setup";
+  }
+}
 
 const UPLOAD_EXTENSIONS = new Set(["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff", "dng", "mov", "mp4", "m4v", "mkv"]);
 
@@ -138,7 +162,7 @@ function uploadOne(file) {
       bar.value = 1;
       chip.className = "status processing";
       chip.textContent = "Processing…";
-      if (result.dispatched === false) message.textContent = NOT_STARTED;
+      if (result.dispatched === false) message.textContent = notStarted(result.dispatchError);
       else setTimeout(() => li.remove(), 4000);
       refreshUploadDetails();
     } catch (err) {
@@ -272,8 +296,8 @@ function card(it) {
 
 async function retry(it) {
   try {
-    const { dispatched } = await call(`items/${encodeURIComponent(it.id)}/retry`, { method: "POST" });
-    showUploadMsg(dispatched === false ? NOT_STARTED : "");
+    const { dispatched, dispatchError } = await call(`items/${encodeURIComponent(it.id)}/retry`, { method: "POST" });
+    showUploadMsg(dispatched === false ? notStarted(dispatchError) : "");
   } catch (e) {
     showUploadMsg(e.message);
   }
@@ -513,4 +537,5 @@ setupDrop();
 setupArrange();
 setupSiteForm();
 setupCropDialog();
+$("#setup-check").addEventListener("click", runSetupCheck);
 Promise.all([loadUsage(), refreshItems()]).then(loadSite).catch((e) => showUploadMsg(e.message));

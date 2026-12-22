@@ -182,8 +182,54 @@ describe("admin API", () => {
       { ...env, GITHUB_TOKEN: "t", GITHUB_REPO: "o/r" });
     spy.mockRestore();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true, dispatched: false });
+    expect(await res.json()).toEqual({ ok: true, dispatched: false, dispatchError: "Couldn't reach GitHub: TypeError: network down" });
     expect((await row("p-dsp")).status).toBe("processing");
+  });
+
+  for (const [status, message, want] of [
+    [401, "Bad credentials", /wrong or has expired/],
+    [404, "Not Found", /can't see the repository "o\/r"/],
+    [403, "Resource not accessible by personal access token", /Contents: Read and write/],
+  ]) {
+    it(`retry explains a GitHub ${status}`, async () => {
+      await insertItem({ id: `p-gh${status}`, slug: `pending-${status}`, status: "processing", raw_key: "raw/x/a.jpg", raw_bytes: 1 });
+      const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ message }), { status }));
+      const res = await worker.fetch(new Request(`https://admin/api/admin/items/p-gh${status}/retry`, { method: "POST" }),
+        { ...env, GITHUB_TOKEN: "github_pat_x", GITHUB_REPO: "o/r" });
+      spy.mockRestore();
+      const body = await res.json();
+      expect(body.dispatched).toBe(false);
+      expect(body.dispatchError).toMatch(want);
+    });
+  }
+
+  it("setup check names a bad GitHub token without revealing it", async () => {
+    const secret = "github_pat_SECRETVALUE";
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const u = url instanceof Request ? url.url : String(url);
+      if (u.includes("r2.cloudflarestorage.com")) return new Response(null, { status: 200 });
+      return new Response(JSON.stringify({ message: "Bad credentials" }), { status: 401 });
+    });
+    const e = { ...env, GITHUB_TOKEN: secret, GITHUB_REPO: "o/r",
+      R2_ACCOUNT_ID: "a".repeat(32), R2_ACCESS_KEY_ID: "b".repeat(32), R2_SECRET_ACCESS_KEY: "c".repeat(64) };
+    const res = await worker.fetch(new Request("https://admin/api/admin/setup-check"), e);
+    spy.mockRestore();
+    const text = await res.text();
+    expect(text).not.toContain("SECRETVALUE");
+    const body = JSON.parse(text);
+    expect(body.ok).toBe(false);
+    expect(body.checks.find((c) => c.name === "Keys can write to the bucket").ok).toBe(true);
+    const bad = body.checks.find((c) => !c.ok);
+    expect(bad.name).toBe("Token can see the repository");
+    expect(bad.detail).toMatch(/wrong or has expired/);
+  });
+
+  it("setup check spots a pasted token with a line break and a wrong-shaped R2 key", async () => {
+    const e = { ...env, GITHUB_TOKEN: "github_pat_abc\n", GITHUB_REPO: "o/r",
+      R2_ACCOUNT_ID: "a".repeat(32), R2_ACCESS_KEY_ID: "1f6f", R2_SECRET_ACCESS_KEY: "c".repeat(64) };
+    const body = await (await worker.fetch(new Request("https://admin/api/admin/setup-check"), e)).json();
+    expect(body.checks.find((c) => c.name === "GITHUB_TOKEN").detail).toMatch(/line break/);
+    expect(body.checks.find((c) => c.name === "R2_ACCESS_KEY_ID").detail).toMatch(/expected shape/);
   });
 
   it("dispatch not configured reports dispatched:null (local dev)", async () => {

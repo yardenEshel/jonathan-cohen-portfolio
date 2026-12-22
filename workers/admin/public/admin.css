@@ -101,3 +101,8 @@ dialog .row { justify-content: flex-end; margin-top: 16px; }
 .preview-tile.dragging { opacity: .45; }
 .preview-tile.drop-target .preview-frame, .preview-end.drop-target { outline: 2px solid var(--amber); outline-offset: 2px; }
 .preview-end { border: 1px dashed var(--line); color: var(--muted); padding: 12px; font-size: 13px; }
+
+.setup-row { margin: 12px 0 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.setup-results { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; font-size: 14px; }
+.setup-results li.ok strong { color: var(--green); }
+.setup-results li.bad strong { color: var(--red); }
