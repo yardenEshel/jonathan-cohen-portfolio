@@ -1,6 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { toPublic } from "../../workers/shared/db.js";
+import { startFirst } from "../../workers/shared/media.js";
 import { insertItem } from "./helpers.js";
 
 describe("site worker", () => {
@@ -110,5 +111,41 @@ describe("site worker", () => {
     const b = await insertItem({ id: "p-plain", slug: "plain" });
     expect(toPublic(a)).toMatchObject({ featured: true, crop: { x: 0, y: 0.25, w: 1, h: 0.5 } });
     expect(toPublic(b)).toMatchObject({ featured: false, crop: null });
+  });
+
+  const MASTER = `#EXTM3U
+#EXT-X-VERSION:6
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=480x706
+480p/index.m3u8
+
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=720x1058
+720p/index.m3u8
+
+#EXT-X-STREAM-INF:BANDWIDTH=7700000,RESOLUTION=1080x1588
+1080p/index.m3u8
+
+#EXT-X-STREAM-INF:BANDWIDTH=15400000,RESOLUTION=1466x2156
+1466p/index.m3u8
+`;
+  const first = (m) => m.split("\n").find((l) => l && !l.startsWith("#"));
+
+  it("master playlist lists the best variant for speed and screen first", () => {
+    expect(first(startFirst(MASTER, 20e6, 1600))).toBe("1080p/index.m3u8"); // screen caps it
+    expect(first(startFirst(MASTER, 8e6, 2556))).toBe("720p/index.m3u8"); // speed caps it
+    expect(first(startFirst(MASTER, 50e6, 3000))).toBe("1466p/index.m3u8");
+    expect(first(startFirst(MASTER, 1e6, 2556))).toBe("480p/index.m3u8"); // slow: lowest
+    const out = startFirst(MASTER, 20e6, 2556);
+    for (const r of ["480p", "720p", "1080p", "1466p"]) expect(out).toContain(`${r}/index.m3u8`);
+    expect(out.startsWith("#EXTM3U\n#EXT-X-VERSION:6\n")).toBe(true);
+  });
+
+  it("serves a reordered master playlist for ?bw", async () => {
+    await env.MEDIA.put("media/videos/t/master.m3u8", MASTER);
+    const res = await SELF.fetch("https://site/media/videos/t/master.m3u8?bw=20000000&px=1600");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/vnd.apple.mpegurl");
+    expect(first(await res.text())).toBe("1080p/index.m3u8");
+    const plain = await SELF.fetch("https://site/media/videos/t/master.m3u8");
+    expect(first(await plain.text())).toBe("480p/index.m3u8");
   });
 });

@@ -141,6 +141,21 @@ function loadHls() {
   return hlsLoader;
 }
 
+// Download speed in bits/s, measured from the photos, posters and loops this page already fetched
+// (fresh downloads over 100 KB), so a video can start at the best quality the connection carries
+// instead of starting blurry and stepping up. Falls back to the browser's own estimate, then 5 Mb/s.
+function bandwidth() {
+  const rates = performance.getEntriesByType("resource")
+    .filter((e) => /\/media\//.test(e.name) && e.transferSize > 100_000 && e.responseEnd > e.requestStart)
+    .map((e) => (e.transferSize * 8) / ((e.responseEnd - e.requestStart) / 1000))
+    .sort((a, b) => b - a);
+  // Parallel downloads share the line, so one download undercounts it: take the fastest few.
+  if (rates.length) return rates.slice(0, 3).reduce((a, b) => a + b) / Math.min(rates.length, 3);
+  const mbps = navigator.connection?.downlink;
+  return mbps ? mbps * 1e6 : 5e6;
+}
+const screenPx = () => Math.round(Math.max(screen.width, screen.height) * (devicePixelRatio || 1));
+
 // Attach a stream for the in-viewer player (not iPhone, which uses iOS's own player).
 async function attachStream(video, item) {
   const url = item.video.hls;
@@ -150,7 +165,8 @@ async function attachStream(video, item) {
   if (!MSE && NATIVE_HLS) { video.src = url; return null; }
   const Hls = await loadHls().catch(() => null);
   if (!Hls?.isSupported()) { video.src = url; return null; }
-  const hls = new Hls({ capLevelToPlayerSize: true, startLevel: 0, testBandwidth: false });
+  // Start at the best level that fits the measured speed and the player size (not the lowest).
+  const hls = new Hls({ capLevelToPlayerSize: true, startLevel: -1, testBandwidth: false, abrEwmaDefaultEstimate: bandwidth() });
   let recoveries = 0;
   hls.on(Hls.Events.ERROR, (_, d) => {
     if (!d.fatal) return;
@@ -207,7 +223,8 @@ function playNative(item) {
   overlay.hidden = false;
   video.dataset.id = item.id;
   video.poster = item.video.posterSmall || item.video.poster; // already cached from the grid: no black while loading
-  video.src = item.video.hls;
+  // iOS starts on the playlist's first variant: ask the site to list the best one for this phone first.
+  video.src = `${item.video.hls}?bw=${Math.round(bandwidth())}&px=${screenPx()}`;
   video.play().catch((e) => report("native-play-rejected", { id: item.id, name: e?.name }));
 }
 
