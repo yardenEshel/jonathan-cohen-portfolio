@@ -90,7 +90,7 @@ function videoTile(item, box, eager) {
 // grid moves as one: a loop that becomes ready is first shown at the start of the next cycle, and
 // any loop that drifts more than a few frames is nudged back.
 const LOOP_SECONDS = 3; // tools/build_media.py PREVIEW_SECONDS
-const HD_LOOP_BPS = 8e6; // 8 Mb/s: a ~2 MB loop arrives in about 2 s
+const HD_LOOP_BPS = 6e6; // 6 Mb/s: a ~2 MB loop arrives in under 3 s, before its first cycle start
 const loopClock = () => (performance.now() / 1000) % LOOP_SECONDS;
 
 function inStep(video) {
@@ -144,15 +144,18 @@ function loadHls() {
 }
 
 // Download speed in bits/s, measured from the photos, posters and loops this page already fetched
-// (fresh downloads over 100 KB), so a video can start at the best quality the connection carries
+// (fresh downloads, measured together), so a video can start at the best quality the connection carries
 // instead of starting blurry and stepping up. Falls back to the browser's own estimate, then `unknown`.
 function bandwidth(unknown = 5e6) {
-  const rates = performance.getEntriesByType("resource")
-    .filter((e) => /\/media\//.test(e.name) && e.transferSize > 100_000 && e.responseEnd > e.requestStart)
-    .map((e) => (e.transferSize * 8) / ((e.responseEnd - e.requestStart) / 1000))
-    .sort((a, b) => b - a);
-  // Parallel downloads share the line, so one download undercounts it: take the fastest few.
-  if (rates.length) return rates.slice(0, 3).reduce((a, b) => a + b) / Math.min(rates.length, 3);
+  // Downloads run in parallel and share the line, so measure them together: all bytes over the
+  // span from the first request to the last byte. Needs ~300 KB of finished fresh downloads.
+  const done = performance.getEntriesByType("resource")
+    .filter((e) => /\/media\//.test(e.name) && e.transferSize > 20_000 && e.responseEnd > e.requestStart);
+  const bytes = done.reduce((sum, e) => sum + e.transferSize, 0);
+  if (bytes >= 300_000) {
+    const span = Math.max(...done.map((e) => e.responseEnd)) - Math.min(...done.map((e) => e.requestStart));
+    return (bytes * 8) / (span / 1000);
+  }
   const mbps = navigator.connection?.downlink;
   return mbps ? mbps * 1e6 : unknown;
 }
