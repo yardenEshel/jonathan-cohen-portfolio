@@ -12,13 +12,24 @@ APPLY=${1:-}
 mkdir -p "$OUT"
 
 curl -fsS -A portfolio-backfill "$SITE/api/media" | python3 -c '
-import json, sys
+import json, re, sys
 for i in json.load(sys.stdin)["items"]:
-    v = i["video"] if i["type"] == "video" else {}
-    for name, key, fn in (("preview.mp4", "preview", "build_preview"), ("preview-hd.mp4", "previewHd", "build_preview_hd")):
-        if v and not v.get(key):
-            print(i["id"], v["hls"].rsplit("/", 1)[0], int(i["height"] > i["width"]), name, key, fn)
-' | while read -r id dir portrait file key fn; do
+    if i["type"] != "video":
+        continue
+    v = i["video"]
+    vid, folder = i["id"], v["hls"].rsplit("/", 1)[0]
+    # These go into SQL and R2 keys below: refuse anything but plain slugs.
+    if not re.fullmatch(r"v-[a-z0-9-]+", vid) or not re.fullmatch(r"media/videos/[a-z0-9-]+", folder):
+        sys.exit(f"refusing unexpected id/path: {vid!r} {folder!r}")
+    for kind in ("preview", "previewHd"):
+        if not v.get(kind):
+            print(vid, folder, int(i["height"] > i["width"]), kind)
+' | while read -r id dir portrait key; do
+  case "$key" in
+    preview)   file=preview.mp4;    fn=build_preview ;;
+    previewHd) file=preview-hd.mp4; fn=build_preview_hd ;;
+    *) echo "unexpected kind: $key" >&2; exit 1 ;;
+  esac
   slug=${dir##*/}
   mkdir -p "$OUT/$slug"
   variant=$(curl -fsS -A portfolio-backfill "$SITE/$dir/master.m3u8" | python3 -c '
