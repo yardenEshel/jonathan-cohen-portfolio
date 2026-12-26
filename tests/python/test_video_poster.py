@@ -55,7 +55,12 @@ class TestPreviewClip(unittest.TestCase):
                 "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=1920x1080:d=8:r=30",
                 "-f", "lavfi", "-i", "sine=d=8", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(clip),
             ], check=True)
-            preview = work / build_media.build_video(clip, out_root=work / "media")["video"]["preview"]
+            paths = build_media.build_video(clip, out_root=work / "media")["video"]
+            preview = work / paths["preview"]
+            hd = work / paths["previewHd"]
+            hd_height = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                                 "stream=height", "-of", "csv=p=0", str(hd)], text=True).strip()
+            self.assertEqual(hd_height, "720")  # sharp loop for good connections
             info = subprocess.check_output([
                 "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,height:format=duration",
                 "-of", "json", str(preview),

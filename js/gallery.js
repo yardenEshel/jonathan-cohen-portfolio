@@ -77,7 +77,7 @@ function videoTile(item, box, eager) {
   // The preview (if this video has one) sits under the still and is only revealed once it shows frames.
   const preview = v.preview
     ? `<video class="tile-preview" muted loop playsinline preload="none" disablepictureinpicture disableremoteplayback
-              aria-hidden="true" data-src="${esc(v.preview)}" style="${cropStyle(box.crop)}"></video>`
+              aria-hidden="true" data-src="${esc(v.preview)}"${v.previewHd ? ` data-src-hd="${esc(v.previewHd)}"` : ""} style="${cropStyle(box.crop)}"></video>`
     : "";
   return `
     ${preview}
@@ -89,7 +89,8 @@ function videoTile(item, box, eager) {
 // reduced motion. All loops run in step on one page-wide clock (same length, same phase) so the
 // grid moves as one: a loop that becomes ready is first shown at the start of the next cycle, and
 // any loop that drifts more than a few frames is nudged back.
-const LOOP_SECONDS = 3; // tools/build_media.py PREVIEW_SECONDS
+const LOOP_SECONDS = 3;
+const HD_LOOP_BPS = 6e6; // 6 Mb/s: a 1.3 MB loop arrives in under 2 s // tools/build_media.py PREVIEW_SECONDS
 const loopClock = () => (performance.now() / 1000) % LOOP_SECONDS;
 
 function inStep(video) {
@@ -107,7 +108,8 @@ function setupPreviews(grid) {
   const io = new IntersectionObserver((entries) => {
     for (const { isIntersecting, target: video } of entries) {
       if (!isIntersecting || document.hidden || viewerOpen) { video.pause(); continue; }
-      if (!video.src) video.src = video.dataset.src;
+      // Sharp 720 px loop (~1.3 MB) unless the connection is measured slow; then the light one (~0.4 MB).
+      if (!video.src) video.src = video.dataset.srcHd && bandwidth(Infinity) >= HD_LOOP_BPS ? video.dataset.srcHd : video.dataset.src;
       video.play().then(() => {
         inStep(video);
         const tile = video.closest(".tile");
@@ -143,8 +145,8 @@ function loadHls() {
 
 // Download speed in bits/s, measured from the photos, posters and loops this page already fetched
 // (fresh downloads over 100 KB), so a video can start at the best quality the connection carries
-// instead of starting blurry and stepping up. Falls back to the browser's own estimate, then 5 Mb/s.
-function bandwidth() {
+// instead of starting blurry and stepping up. Falls back to the browser's own estimate, then `unknown`.
+function bandwidth(unknown = 5e6) {
   const rates = performance.getEntriesByType("resource")
     .filter((e) => /\/media\//.test(e.name) && e.transferSize > 100_000 && e.responseEnd > e.requestStart)
     .map((e) => (e.transferSize * 8) / ((e.responseEnd - e.requestStart) / 1000))
@@ -152,7 +154,7 @@ function bandwidth() {
   // Parallel downloads share the line, so one download undercounts it: take the fastest few.
   if (rates.length) return rates.slice(0, 3).reduce((a, b) => a + b) / Math.min(rates.length, 3);
   const mbps = navigator.connection?.downlink;
-  return mbps ? mbps * 1e6 : 5e6;
+  return mbps ? mbps * 1e6 : unknown;
 }
 const screenPx = () => Math.round(Math.max(screen.width, screen.height) * (devicePixelRatio || 1));
 

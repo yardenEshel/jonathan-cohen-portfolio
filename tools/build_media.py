@@ -122,20 +122,26 @@ def lowest_first(master):
 
 
 PREVIEW_SECONDS = 3
+PREVIEW_HD_SIZE = 720  # sharp loop for good connections (big desktop tiles need ~700 px)
 PREVIEW_SIZE = 480  # short side, px: tiles on phones are ~200-400 px wide
 
 
-def build_preview(src, target, portrait):
-    """Silent ~3 s loop for the grid tile: small H.264 MP4 that every browser plays inline."""
+def build_preview(src, target, portrait, size=PREVIEW_SIZE, crf=28, maxrate="1200k"):
+    """Silent ~3 s loop for the grid tile: H.264 MP4 that every browser plays inline.
+    preview.mp4 (480 px, light) for slow connections; preview-hd.mp4 (720 px, CRF 24) otherwise."""
     if target.exists():
         return
-    scale = f"{PREVIEW_SIZE}:-2" if portrait else f"-2:{PREVIEW_SIZE}"
+    scale = f"min({size}\\,iw):-2" if portrait else f"-2:min({size}\\,ih)"
     run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(src), "-t", str(PREVIEW_SECONDS), "-an",
          "-vf", f"scale={scale}:flags=lanczos,fps=30",
-         "-c:v", "libx264", "-preset", "slow", "-crf", "28", "-maxrate", "1200k", "-bufsize", "2400k",
+         "-c:v", "libx264", "-preset", "slow", "-crf", str(crf), "-maxrate", maxrate, "-bufsize", "6000k",
          "-profile:v", "high", "-pix_fmt", "yuv420p",
          "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
          "-movflags", "+faststart", str(target)])
+
+
+def build_preview_hd(src, target, portrait):
+    build_preview(src, target, portrait, size=PREVIEW_HD_SIZE, crf=24, maxrate="4000k")
 
 
 def build_video(src, name=None, out_root=None):
@@ -173,6 +179,7 @@ def build_video(src, name=None, out_root=None):
         lowest_first(out / "master.m3u8")
 
     build_preview(src, out / "preview.mp4", portrait)
+    build_preview_hd(src, out / "preview-hd.mp4", portrait)
 
     with tempfile.TemporaryDirectory() as tmp:
         poster = Path(tmp) / "first-frame.png"
@@ -191,7 +198,8 @@ def build_video(src, name=None, out_root=None):
         "height": h,
         "color": avg_color(out / "first-frame-800.webp"),
         "video": {"hls": f"{rel}/master.m3u8", "poster": f"{rel}/first-frame-1600.webp",
-                  "posterSmall": f"{rel}/first-frame-800.webp", "preview": f"{rel}/preview.mp4"},
+                  "posterSmall": f"{rel}/first-frame-800.webp", "preview": f"{rel}/preview.mp4",
+                  "previewHd": f"{rel}/preview-hd.mp4"},
     }
 
 
