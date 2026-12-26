@@ -122,13 +122,13 @@ def lowest_first(master):
 
 
 PREVIEW_SECONDS = 3
-PREVIEW_HD_SIZE = 720  # sharp loop for good connections (big desktop tiles need ~700 px)
+PREVIEW_HD_SIZE = 1080  # sharp loop for good connections: big/featured tiles are ~900-1300 px on Retina
 PREVIEW_SIZE = 480  # short side, px: tiles on phones are ~200-400 px wide
 
 
 def build_preview(src, target, portrait, size=PREVIEW_SIZE, crf=28, maxrate="1200k"):
     """Silent ~3 s loop for the grid tile: H.264 MP4 that every browser plays inline.
-    preview.mp4 (480 px, light) for slow connections; preview-hd.mp4 (720 px, CRF 24) otherwise."""
+    preview.mp4 (480 px, light) for slow connections; preview-hd.mp4 (1080 px, CRF 24) otherwise."""
     if target.exists():
         return
     scale = f"min({size}\\,iw):-2" if portrait else f"-2:min({size}\\,ih)"
@@ -141,7 +141,7 @@ def build_preview(src, target, portrait, size=PREVIEW_SIZE, crf=28, maxrate="120
 
 
 def build_preview_hd(src, target, portrait):
-    build_preview(src, target, portrait, size=PREVIEW_HD_SIZE, crf=24, maxrate="4000k")
+    build_preview(src, target, portrait, size=PREVIEW_HD_SIZE, crf=24, maxrate="6000k")
 
 
 def build_video(src, name=None, out_root=None):

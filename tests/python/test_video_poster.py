@@ -60,7 +60,7 @@ class TestPreviewClip(unittest.TestCase):
             hd = work / paths["previewHd"]
             hd_height = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                                  "stream=height", "-of", "csv=p=0", str(hd)], text=True).strip()
-            self.assertEqual(hd_height, "720")  # sharp loop for good connections
+            self.assertEqual(hd_height, "1080")  # sharp loop for good connections
             info = subprocess.check_output([
                 "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,height:format=duration",
                 "-of", "json", str(preview),
