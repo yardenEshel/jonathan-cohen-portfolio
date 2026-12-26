@@ -109,7 +109,7 @@ function setupPreviews(grid) {
     for (const { isIntersecting, target: video } of entries) {
       if (!isIntersecting || document.hidden || viewerOpen) { video.pause(); continue; }
       // Sharp 1080 px loop (~1.5-2.5 MB) unless the connection is measured slow; then the light one (~0.4 MB).
-      if (!video.src) video.src = video.dataset.srcHd && bandwidth(Infinity) >= HD_LOOP_BPS ? video.dataset.srcHd : video.dataset.src;
+      if (!video.src) video.src = video.dataset.srcHd && loopBandwidth() >= HD_LOOP_BPS ? video.dataset.srcHd : video.dataset.src;
       video.play().then(() => {
         inStep(video);
         const tile = video.closest(".tile");
@@ -145,19 +145,27 @@ function loadHls() {
 
 // Download speed in bits/s, measured from the photos, posters and loops this page already fetched
 // (fresh downloads, measured together), so a video can start at the best quality the connection carries
-// instead of starting blurry and stepping up. Falls back to the browser's own estimate, then `unknown`.
-function bandwidth(unknown = 5e6) {
+// instead of starting blurry and stepping up. null until enough has been downloaded.
+function measuredBandwidth() {
   // Downloads run in parallel and share the line, so measure them together: all bytes over the
   // span from the first request to the last byte. Needs ~300 KB of finished fresh downloads.
   const done = performance.getEntriesByType("resource")
     .filter((e) => /\/media\//.test(e.name) && e.transferSize > 20_000 && e.responseEnd > e.requestStart);
   const bytes = done.reduce((sum, e) => sum + e.transferSize, 0);
-  if (bytes >= 300_000) {
-    const span = Math.max(...done.map((e) => e.responseEnd)) - Math.min(...done.map((e) => e.requestStart));
-    return (bytes * 8) / (span / 1000);
-  }
+  if (bytes < 300_000) return null;
+  const span = Math.max(...done.map((e) => e.responseEnd)) - Math.min(...done.map((e) => e.requestStart));
+  return (bytes * 8) / (span / 1000);
+}
+
+function bandwidth() {
   const mbps = navigator.connection?.downlink;
-  return mbps ? mbps * 1e6 : unknown;
+  return measuredBandwidth() ?? (mbps ? mbps * 1e6 : 5e6);
+}
+
+// For grid loops, chosen as the page opens: the browser's own figure is unreliable that early
+// (Chrome starts low), so until downloads are measured only a reported 2G/3G line gets the light loop.
+function loopBandwidth() {
+  return measuredBandwidth() ?? (/^(slow-2g|2g|3g)$/.test(navigator.connection?.effectiveType || "") ? 0 : Infinity);
 }
 const screenPx = () => Math.round(Math.max(screen.width, screen.height) * (devicePixelRatio || 1));
 
